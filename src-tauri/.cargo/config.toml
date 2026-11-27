@@ -1,0 +1,5 @@
+[env]
+# libaom-sys／libavif-sys 用 cmake 編譯，沒設這個變數時會以目前 SDK 版本（例如 26.1）當最低系統版本，
+# 與 Rust 及 libwebp 的 10.15 不一致，打包出來的 App 在較舊的 macOS 上可能無法執行。
+# 要改最低版本時，tauri.conf.json 的 bundle.macOS.minimumSystemVersion 一起改。
+MACOSX_DEPLOYMENT_TARGET = "10.15"

@@ -23,6 +23,19 @@ cargo run --release --example probe_avif_search -- 圖1.png 圖2.jpg   # AVIF �
 
 建置需要 cmake 與 nasm（`brew install cmake nasm`），用來編譯內建的 libavif／libaom；首次編譯約 2 到 3 分鐘。
 
+## 打包（macOS）
+
+```bash
+rustup target add aarch64-apple-darwin x86_64-apple-darwin   # 第一次需要
+pnpm build:mac   # Universal（Intel＋Apple Silicon），約 10 分鐘
+```
+
+產出在 `src-tauri/target/universal-apple-darwin/release/bundle/`：`dmg/cpwebp_<版本>_universal.dmg` 與 `macos/cpwebp.app`。只要本機架構可用 `pnpm tauri build`（產出在 `src-tauri/target/release/bundle/`）。
+
+- libwebp、libavif、libaom 都靜態連結，使用者的 Mac 不需安裝任何套件；最低系統版本 macOS 10.15（Apple Silicon 為 11.0）。
+- 最低版本由 `src-tauri/.cargo/config.toml` 的 `MACOSX_DEPLOYMENT_TARGET` 與 `tauri.conf.json` 的 `bundle.macOS.minimumSystemVersion` 共同決定，要改時兩處一起改。
+- 只有 ad-hoc 簽章、沒有公證：從網路或 AirDrop 拿到的 App，第一次要在 Finder 按右鍵 →「打開」，或到「系統設定 → 隱私權與安全性」按「強制打開」。若顯示「已損毀」，執行 `xattr -cr /Applications/cpwebp.app`。
+
 ## 結構
 
 | 路徑 | 內容 |
