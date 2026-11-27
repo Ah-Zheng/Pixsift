@@ -4,11 +4,14 @@
   "version": "0.1.0",
   "type": "module",
   "scripts": {
-    "dev": "vite",
-    "build": "vue-tsc --noEmit && vite build",
+    "dev": "tauri dev",
+    "dev:web": "vite",
+    "build": "tauri build --target universal-apple-darwin && node scripts/collect-bundle.mjs universal-apple-darwin",
+    "build:local": "tauri build && node scripts/collect-bundle.mjs",
+    "build:web": "vue-tsc --noEmit && vite build",
+    "typecheck": "vue-tsc --noEmit",
     "preview": "vite preview",
-    "tauri": "tauri",
-    "build:mac": "tauri build --target universal-apple-darwin"
+    "tauri": "tauri"
   },
   "dependencies": {
     "@tauri-apps/api": "^2",

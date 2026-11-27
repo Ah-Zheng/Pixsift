@@ -20,7 +20,7 @@
     4. 預檢：輸出會蓋掉同一批複製過去的檔案（依格式分資料夾、來源本身已有 `webp/` 時）也列入「會被覆寫」。
     5. 前端：「再轉一批」不再把自選的目標資料夾重設成預設（之後改成清除來源，見下方紀錄）；掃描中再拖入來源時只採用最後一次結果；「開始」連點不會開兩個工作；取消失敗可再按、拿到工作 id 前按取消會補送；中途失敗的提示改為「工作中止」。
 - **下一步**：
-    1. 用 `pnpm tauri dev` 或打包好的 App 實際跑一批圖（含勾 AVIF、AVIF 品質搜尋、原地＋刪原圖、目標已有舊輸出），回報畫面或行為問題。
+    1. 用 `pnpm dev` 或打包好的 App 實際跑一批圖（含勾 AVIF、AVIF 品質搜尋、原地＋刪原圖、目標已有舊輸出），回報畫面或行為問題。
     2. M5 驗收：把 `cpwebp_0.1.0_universal.dmg` 拿到另一台沒裝 webp、libavif 的 Mac（最好是 Apple Silicon）安裝並轉一批圖。
     3. 決定要不要申請 Apple Developer ID 做正式簽章與公證（目前只有 ad-hoc，別台第一次開要右鍵「打開」）。
 - **之前的階段**：規劃與 UI 原型（2026-11-26）。
@@ -94,7 +94,7 @@
 
 ## M5 打包結果（2026-11-27）
 
-`pnpm build:mac`（`tauri build --target universal-apple-darwin`）在 Intel Mac（macOS 15.7、SDK 26.1）上建置，兩種架構各編一次，共約 10 分鐘。
+`pnpm build`（`tauri build --target universal-apple-darwin`，原名 `pnpm build:mac`）在 Intel Mac（macOS 15.7、SDK 26.1）上建置，兩種架構各編一次，共約 10 分鐘。
 
 | 項目 | 結果 |
 |---|---|
@@ -463,6 +463,7 @@ cpwebp-desktop/
 - 2026-11-27 [使用者] 回報資料夾只有 8 張要轉，進度卻顯示 0/12（其中 4 張已轉過），要求「已轉過就跳過」，並且按「再轉一批」時清除設定頁的圖檔。[Claude Code] 新增「跳過已轉過的圖」（進階設定，預設開，規則見「實作與規劃的差異」），原圖旁的既有輸出不再算撞名；設定頁清單與狀態列標出已轉過的張數，預檢、進度、報告列出跳過張數。「再轉一批」改成清除來源。Rust 測試 62 項。
 - 2026-11-27 [使用者] 問每個模式都能選圖片了，「單一檔案」頁籤還要不要。[Claude Code] 併入「原地處理」：處理模式只剩複製到目標、原地處理兩個；原地處理圖片時輸出到各自原圖旁，可勾刪除原圖（預檢一樣要二次確認），分格式資料夾停用。後端移除 `Mode::Files`。Rust 測試 63 項。
 - 2026-11-27 15:41 [Claude Code] 進行 M5：`pnpm build:mac` 產出 Universal（Intel＋Apple Silicon）.dmg，ad-hoc 簽章，只依賴系統框架；鎖定最低系統版本 10.15（原本 libaom 跟著 SDK 變成 26.1）。另一台 Mac 的驗收未做，見「M5 打包結果」。沒有新畫面，原型不需更新。
+- 2026-11-27 [Claude Code] 整理 npm scripts：`pnpm dev` 開 App、`pnpm build` 打 Universal .dmg、`pnpm build:local` 只打本機架構；原前端指令改名 `dev:web`／`build:web`（tauri.conf.json 的 before 指令同步改）。打包完由 `scripts/collect-bundle.mjs` 把 .dmg 與 .app 複製到專案根目錄 `release/`（已加入 .gitignore）。
 
 ---
 

@@ -7,9 +7,10 @@
 
 ```bash
 pnpm install
-pnpm tauri dev              # 開 App
-pnpm dev                    # 只開前端；用一般瀏覽器開 http://localhost:1420 會載入假後端（src/dev/mockBackend.ts）
-cd src-tauri && cargo test # Rust 單元與整合測試
+pnpm dev                    # 開 App
+pnpm dev:web                # 只開前端；用一般瀏覽器開 http://localhost:1420 會載入假後端（src/dev/mockBackend.ts）
+pnpm typecheck              # 前端型別檢查
+cd src-tauri && cargo test  # Rust 單元與整合測試
 ```
 
 ## 與 cwebp 比對
@@ -27,10 +28,10 @@ cargo run --release --example probe_avif_search -- 圖1.png 圖2.jpg   # AVIF �
 
 ```bash
 rustup target add aarch64-apple-darwin x86_64-apple-darwin   # 第一次需要
-pnpm build:mac   # Universal（Intel＋Apple Silicon），約 10 分鐘
+pnpm build       # Universal（Intel＋Apple Silicon），約 10 分鐘
 ```
 
-產出在 `src-tauri/target/universal-apple-darwin/release/bundle/`：`dmg/cpwebp_<版本>_universal.dmg` 與 `macos/cpwebp.app`。只要本機架構可用 `pnpm tauri build`（產出在 `src-tauri/target/release/bundle/`）。
+打包完會把 `cpwebp_<版本>_universal.dmg` 與 `cpwebp.app` 複製到專案根目錄的 `release/`（`scripts/collect-bundle.mjs`，已加入 .gitignore）；原始產出仍在 `src-tauri/target/universal-apple-darwin/release/bundle/`。只要本機架構可用 `pnpm build:local`（較快，一樣複製到 `release/`）。
 
 - libwebp、libavif、libaom 都靜態連結，使用者的 Mac 不需安裝任何套件；最低系統版本 macOS 10.15（Apple Silicon 為 11.0）。
 - 最低版本由 `src-tauri/.cargo/config.toml` 的 `MACOSX_DEPLOYMENT_TARGET` 與 `tauri.conf.json` 的 `bundle.macOS.minimumSystemVersion` 共同決定，要改時兩處一起改。
