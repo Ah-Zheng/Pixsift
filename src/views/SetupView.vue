@@ -77,7 +77,7 @@ const rows = computed(() =>
     return {
       id: node.id, folder: false, open, name: node.name, indent: depth * 18 + 20,
       type: typeLabel(e.ext), size: formatSize(e.size),
-      action: !willProcess(e) ? (mode.value === "copy" ? "只複製" : "不處理") : e.clash ? `轉檔（撞名 → ${e.outputRel!.split("/").pop()}）` : "轉檔",
+      action: !willProcess(e) ? (mode.value === "copy" ? "只複製" : "不處理") : e.clash ? `轉檔（撞名 → ${outName(e.outputBase!)}）` : "轉檔",
       tone: !willProcess(e) ? "muted" : e.clash ? "clash" : "",
     };
   }),
@@ -86,11 +86,17 @@ const rows = computed(() =>
 const clashNote = computed(() => {
   const s = scan.value;
   if (!s || !s.clashGroups.length) return null;
-  const renamed = s.entries.find((e) => e.clash && e.outputRel && /\.[^./]+\.webp$/.test(e.outputRel));
-  const example = renamed?.outputRel?.split("/").pop();
+  // 改名過的輸出會保留原副檔名，例如 icons/close.png
+  const renamed = s.entries.find((e) => e.clash && e.outputBase && /\.[^./]+$/.test(e.outputBase.split("/").pop()!));
+  const example = renamed && outName(renamed.outputBase!);
   const list = s.clashGroups.slice(0, 3).join("、") + (s.clashGroups.length > 3 ? " 等" : "");
   return `${s.clashGroups.length} 組輸出撞名（${list}）。後者會改名${example ? `，例如 ${example}` : ""}。`;
 });
+
+/** 撞名提示用的輸出檔名：取第一個選取的格式（沒選格式時用 webp） */
+function outName(base: string) {
+  return `${base.split("/").pop()}.${store.formats[0] ?? "webp"}`;
+}
 
 const trialOrder = "無損(PNG) → q90 → q95 → q100 → q85 → q80 → 近無損95 → 近無損90";
 </script>
@@ -188,12 +194,12 @@ const trialOrder = "無損(PNG) → q90 → q95 → q100 → q85 → q80 → 近
               </span>
               <input v-model="webp" class="sw" type="checkbox" role="switch" />
             </label>
-            <label class="switch-row" style="cursor: default">
+            <label class="switch-row">
               <span class="switch-text">
                 <span style="font-weight: 600">AVIF</span>
-                <span class="desc">固定參數：PNG q80 s3 4:4:4、JPG q75 s4（尚未支援）</span>
+                <span class="desc">固定參數：PNG q80 s3 4:4:4、JPG q75 s4（編碼較慢）</span>
               </span>
-              <input v-model="avif" class="sw" type="checkbox" role="switch" disabled />
+              <input v-model="avif" class="sw" type="checkbox" role="switch" />
             </label>
             <p v-if="store.noFormat" role="alert" style="font-size: 12px; color: var(--danger)">請至少開啟一種輸出格式</p>
           </section>
@@ -222,7 +228,7 @@ const trialOrder = "無損(PNG) → q90 → q95 → q100 → q85 → q80 → 近
               </label>
               <label class="field-label col">WebP 試轉順序<textarea class="input" rows="2" readonly style="padding: 6px 8px; resize: vertical">{{ trialOrder }}</textarea></label>
               <label class="field-label col">AVIF 策略
-                <select class="input" disabled style="padding: 0 6px"><option>固定參數</option><option>品質搜尋（較慢）</option></select>
+                <select class="input" disabled title="品質搜尋尚未實作" style="padding: 0 6px"><option>固定參數</option><option>品質搜尋（尚未支援）</option></select>
               </label>
             </div>
           </details>

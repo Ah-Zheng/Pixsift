@@ -1,7 +1,8 @@
 <script setup lang="ts">
 import { computed, onUnmounted, ref } from "vue";
 import { useJobStore } from "../stores/job";
-import { formatDuration, formatSize, savedPct, trialLabel } from "../utils/format";
+import type { OutputFormat } from "../api/tauri";
+import { formatDuration, formatName, formatSize, savedPct, trialLabel } from "../utils/format";
 import { baseName, shortPath } from "../utils/path";
 
 const store = useJobStore();
@@ -13,13 +14,14 @@ const timer = setInterval(() => (now.value = Date.now()), 1000);
 onUnmounted(() => clearInterval(timer));
 
 const elapsed = computed(() => (run.done ? run.elapsedMs : now.value - run.startedAt));
-const processed = computed(() => run.results.length);
+const processed = computed(() => run.filesDone);
 const copying = computed(() => run.copyTotal > 0 && run.copyDone < run.copyTotal && processed.value === 0 && !run.done);
 const pct = computed(() => (run.total ? Math.floor((processed.value / run.total) * 100) : 0));
 const failed = computed(() => run.results.filter((r) => r.status === "failed"));
-const saved = computed(() =>
-  run.results.reduce((s, r) => (r.written && r.outBytes !== null ? s + (r.origBytes - r.outBytes) : s), 0),
-);
+// 選兩種格式時各算各的：同一張原圖的兩份輸出不能把省下的容量相加
+const savedOf = (f: OutputFormat) =>
+  run.results.reduce((s, r) => (r.format === f && r.written && r.outBytes !== null ? s + (r.origBytes - r.outBytes) : s), 0);
+const saved = computed(() => store.formats.map((f) => ({ format: f, bytes: savedOf(f) })));
 const eta = computed(() => {
   if (processed.value < 1 || run.done) return null;
   const left = ((elapsed.value / processed.value) * (run.total - processed.value)) / 1000;
@@ -41,8 +43,10 @@ const targetText = computed(() => {
   return "原圖旁";
 });
 
-function stepText(f: { index: number; total: number; trial: string | null }) {
-  return f.trial ? `試轉 ${f.index}/${f.total}：${trialLabel(f.trial)}` : "解碼中";
+function stepText(f: { format: OutputFormat | null; index: number; total: number; trial: string | null }) {
+  if (!f.trial) return "解碼中";
+  if (f.format === "avif") return `編碼中：${trialLabel(f.trial)}`;
+  return `試轉 ${f.index}/${f.total}：${trialLabel(f.trial)}`;
 }
 function stepPct(f: { index: number; total: number }) {
   return f.total ? Math.round(((f.index - 0.5) / f.total) * 100) : 4;
@@ -75,7 +79,9 @@ function deltaText(r: { origBytes: number; outBytes: number | null }) {
         <div :style="{ width: pct + '%' }"></div>
       </div>
       <dl class="stats">
-        <div><dt>已省下</dt><dd>{{ formatSize(saved) }}</dd></div>
+        <div v-for="s in saved" :key="s.format">
+          <dt>{{ saved.length > 1 ? `${formatName(s.format)} 已省下` : "已省下" }}</dt><dd>{{ formatSize(s.bytes) }}</dd>
+        </div>
         <div><dt>已用時間</dt><dd>{{ formatDuration(elapsed) }}</dd></div>
         <div v-if="eta"><dt>預估剩餘</dt><dd>{{ eta }}</dd></div>
         <div><dt>失敗</dt><dd :style="{ color: failed.length ? 'var(--danger)' : undefined }">{{ failed.length }}</dd></div>
@@ -99,7 +105,7 @@ function deltaText(r: { origBytes: number; outBytes: number | null }) {
         <ul class="jobs">
           <li v-for="f in active" :key="f.path" class="job">
             <span class="mono path">{{ f.path }}</span>
-            <span class="pill fmt" style="font-weight: 400; justify-self: start">WebP</span>
+            <span class="pill fmt" style="font-weight: 400; justify-self: start">{{ f.format ? formatName(f.format) : store.formatLabel }}</span>
             <span style="color: var(--text-3); white-space: nowrap">{{ stepText(f) }}</span>
             <span aria-hidden="true" class="mini"><span :style="{ width: stepPct(f) + '%' }"></span></span>
           </li>
@@ -111,16 +117,16 @@ function deltaText(r: { origBytes: number; outBytes: number | null }) {
         <section class="side-group">
           <h2 class="section-title">失敗</h2>
           <p v-if="!failed.length" style="color: var(--text-2); font-size: 12.5px">目前沒有</p>
-          <div v-for="r in failed" :key="r.path" class="banner danger fail">
-            <span class="mono" style="color: var(--danger-ink)">{{ r.path }}</span>
+          <div v-for="r in failed" :key="r.path + ':' + r.format" class="banner danger fail">
+            <span class="mono" style="color: var(--danger-ink)">{{ r.path }}<template v-if="store.formats.length > 1">（{{ formatName(r.format) }}）</template></span>
             <span>{{ r.error }}</span>
           </div>
         </section>
         <section class="side-group sep">
           <h2 class="section-title">最近完成</h2>
           <ul class="recent">
-            <li v-for="r in recent" :key="r.path">
-              <span class="mono path">{{ r.path }}</span>
+            <li v-for="r in recent" :key="r.path + ':' + r.format">
+              <span class="mono path">{{ r.path }}<template v-if="store.formats.length > 1"> · {{ formatName(r.format) }}</template></span>
               <span :style="{ color: r.status === 'ok' ? 'var(--ok)' : 'var(--warn)' }">{{ deltaText(r) }}</span>
             </li>
           </ul>

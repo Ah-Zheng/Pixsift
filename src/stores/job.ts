@@ -1,11 +1,12 @@
 import { defineStore } from "pinia";
 import { computed, reactive, ref } from "vue";
-import { api, type FileResult, type JobOptions, type Layout, type Mode, type ProgressEvent, type ScanResult, type WhenLarger } from "../api/tauri";
+import { api, type FileResult, type JobOptions, type Layout, type Mode, type OutputFormat, type ProgressEvent, type ScanResult, type WhenLarger } from "../api/tauri";
 
 export type Step = "setup" | "progress" | "report";
 
 export interface ActiveFile {
   path: string;
+  format: OutputFormat | null;
   index: number;
   total: number;
   trial: string | null;
@@ -21,6 +22,8 @@ function emptyRun() {
     outputRoot: null as string | null,
     active: {} as Record<string, ActiveFile>,
     results: [] as FileResult[],
+    /** 已完成的圖片張數（選兩種格式時，results 會是它的兩倍） */
+    filesDone: 0,
     startedAt: 0,
     elapsedMs: 0,
     done: false,
@@ -41,7 +44,7 @@ export const useJobStore = defineStore("job", () => {
   const mode = ref<Mode>("copy");
   const target = ref("");
   const webp = ref(true);
-  const avif = ref(false); // AVIF 編碼器尚未接上（M1.5）
+  const avif = ref(false);
   const layout = ref<Layout>("sideBySide");
   const deleteOriginal = ref(false);
   const concurrency = ref(4);
@@ -70,7 +73,8 @@ export const useJobStore = defineStore("job", () => {
     }
   }
 
-  const noFormat = computed(() => !webp.value && !avif.value);
+  const formats = computed<OutputFormat[]>(() => [webp.value && "webp", avif.value && "avif"].filter((f): f is OutputFormat => !!f));
+  const noFormat = computed(() => formats.value.length === 0);
   const formatLabel = computed(() => [webp.value && "WebP", avif.value && "AVIF"].filter(Boolean).join(" + "));
   const startBlocker = computed<string | null>(() => {
     if (!scan.value) return "請先選擇來源";
@@ -92,14 +96,15 @@ export const useJobStore = defineStore("job", () => {
         run.copyDone = e.done;
         break;
       case "fileStarted":
-        run.active[e.path] = { path: e.path, index: 0, total: 0, trial: null };
+        run.active[e.path] = { path: e.path, format: null, index: 0, total: 0, trial: null };
         break;
       case "trialStarted":
-        run.active[e.path] = { path: e.path, index: e.index, total: e.total, trial: e.name };
+        run.active[e.path] = { path: e.path, format: e.format, index: e.index, total: e.total, trial: e.name };
         break;
       case "fileDone":
-        delete run.active[e.result.path];
-        run.results.push(e.result);
+        delete run.active[e.path];
+        run.results.push(...e.results);
+        run.filesDone++;
         break;
       case "jobDone":
         Object.assign(run, { done: true, canceled: e.canceled, elapsedMs: e.elapsedMs, error: e.error, active: {} });
@@ -119,6 +124,7 @@ export const useJobStore = defineStore("job", () => {
       deleteOriginal: mode.value === "inPlace" && deleteOriginal.value,
       outputLayout: layout.value,
       whenLarger: whenLarger.value,
+      outputFormats: formats.value,
     };
     step.value = "progress";
     try {
@@ -143,7 +149,7 @@ export const useJobStore = defineStore("job", () => {
 
   return {
     step, sources, scan, scanning, scanError, mode, target, webp, avif, layout, deleteOriginal, concurrency, whenLarger,
-    noFormat, formatLabel, startBlocker, run,
+    formats, noFormat, formatLabel, startBlocker, run,
     setSources, start, cancel, restart,
   };
 });

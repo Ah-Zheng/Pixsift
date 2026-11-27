@@ -1,6 +1,6 @@
 // 只在「瀏覽器開 vite dev」時載入的假後端，用來不開 Tauri 也能看畫面。正式建置不會引入。
 import { mockIPC, mockWindows } from "@tauri-apps/api/mocks";
-import type { FileResult, ProgressEvent, ScanEntry, ScanResult } from "../api/tauri";
+import type { FileResult, OutputFormat, ProgressEvent, ScanEntry, ScanResult } from "../api/tauri";
 
 const KB = 1024;
 const entries: ScanEntry[] = [
@@ -17,7 +17,7 @@ const entries: ScanEntry[] = [
   const later = relPath.endsWith("banner.png") || relPath.endsWith("close.png");
   return {
     relPath, ext, size: Math.round((kb as number) * KB), action: convert ? "convert" : "copy", clash,
-    outputRel: convert ? (later ? `${relPath}.webp` : relPath.replace(/\.[^.]+$/, ".webp")) : null,
+    outputBase: convert ? (later ? relPath : relPath.replace(/\.[^.]+$/, "")) : null,
   } as ScanEntry;
 });
 
@@ -31,7 +31,7 @@ const scan: ScanResult = {
 let canceled = false;
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 
-async function fakeJob(send: (e: ProgressEvent) => void) {
+async function fakeJob(formats: OutputFormat[], send: (e: ProgressEvent) => void) {
   canceled = false;
   const t0 = Date.now();
   const conv = entries.filter((e) => e.action === "convert");
@@ -41,17 +41,25 @@ async function fakeJob(send: (e: ProgressEvent) => void) {
   for (const e of conv) {
     if (canceled) break;
     send({ kind: "fileStarted", path: e.relPath });
-    for (let t = 0; t < 2; t++) { send({ kind: "trialStarted", path: e.relPath, index: t + 1, total: 8, name: trials[t] }); await sleep(250); }
     const failed = e.relPath.includes("scan-03");
     const larger = e.relPath.includes("arrow-left");
-    const out = larger ? Math.round(e.size * 1.1) : Math.round(e.size * 0.45);
-    const result: FileResult = {
-      path: e.relPath, format: "webp", status: failed ? "failed" : larger ? "larger" : "ok", written: !failed,
-      origBytes: e.size, outBytes: failed ? null : out, psnr: failed ? null : e.ext === "png" ? "inf" : 41.3,
-      tier: failed ? null : 40, trial: failed ? null : e.ext === "png" ? "lossless" : "lossy_90",
-      outputPath: failed ? null : `/tmp/${e.outputRel}`, error: failed ? "無法解碼：檔案內容不是有效的 JPEG" : null,
-    };
-    send({ kind: "fileDone", result });
+    const results: FileResult[] = [];
+    for (const format of formats) {
+      const isWebp = format === "webp";
+      const avifName = e.ext === "png" ? "avif_q80_s3_444" : "avif_q75_s4_420";
+      for (let t = 0; t < (isWebp ? 2 : 1); t++) {
+        send({ kind: "trialStarted", path: e.relPath, format, index: t + 1, total: isWebp ? 8 : 1, name: isWebp ? trials[t] : avifName });
+        await sleep(isWebp ? 250 : 400);
+      }
+      const out = larger ? Math.round(e.size * 1.1) : Math.round(e.size * (isWebp ? 0.45 : 0.32));
+      results.push({
+        path: e.relPath, format, status: failed ? "failed" : larger ? "larger" : "ok", written: !failed,
+        origBytes: e.size, outBytes: failed ? null : out, psnr: failed ? null : isWebp && e.ext === "png" ? "inf" : 41.3,
+        tier: failed ? null : 40, trial: failed ? null : isWebp ? (e.ext === "png" ? "lossless" : "lossy_90") : avifName,
+        outputPath: failed ? null : `/tmp/${e.outputBase}.${format}`, error: failed ? "無法解碼：檔案內容不是有效的 JPEG" : null,
+      });
+    }
+    send({ kind: "fileDone", path: e.relPath, results });
   }
   send({ kind: "jobDone", canceled, elapsedMs: Date.now() - t0, error: null });
 }
@@ -63,7 +71,7 @@ export function installMockBackend() {
     switch (cmd) {
       case "cpu_count": return 8;
       case "scan_sources": return scan;
-      case "start_job": fakeJob((e) => a.onEvent.onmessage(e)); return 1;
+      case "start_job": fakeJob(a.options.outputFormats, (e) => a.onEvent.onmessage(e)); return 1;
       case "cancel_job": canceled = true; return null;
       case "plugin:path|resolve_directory": return "/Users/demo";
       case "plugin:dialog|open": return "/Users/demo/Projects/site/public/img";

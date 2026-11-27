@@ -158,6 +158,7 @@ mod tests {
             height: h,
             rgba,
             has_alpha: with_alpha,
+            is_gray: false,
         }
     }
 

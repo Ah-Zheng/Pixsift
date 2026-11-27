@@ -1,6 +1,6 @@
 # cpwebp-desktop
 
-把 `cpwebp.sh`（批次複製圖片，以多組參數試轉並挑最佳 WebP）做成 Tauri 2 + Vue 3 + TypeScript 桌面應用。
+把 `cpwebp.sh`（批次複製圖片，以多組參數試轉並挑最佳 WebP）做成 Tauri 2 + Vue 3 + TypeScript 桌面應用，另可輸出 AVIF（參數同 `convert_to_webp.sh`）。
 架構規劃、進度與待確認事項見 [`docs/architecture.md`](docs/architecture.md)。
 
 ## 開發
@@ -17,7 +17,10 @@ cd src-tauri && cargo test # Rust 單元與整合測試
 ```bash
 cd src-tauri
 cargo run --release --example probe -- 圖1.png 圖2.jpg   # 每組試轉參數並排列出 Rust 版與 cwebp 的體積、PSNR、耗時
+cargo run --release --example probe_avif -- 圖1.png 圖2.jpg   # AVIF 固定參數與 avifenc 比對
 ```
+
+建置需要 cmake 與 nasm（`brew install cmake nasm`），用來編譯內建的 libavif／libaom；首次編譯約 2 到 3 分鐘。
 
 ## 結構
 
@@ -25,6 +28,7 @@ cargo run --release --example probe -- 圖1.png 圖2.jpg   # 每組試轉參數�
 |---|---|
 | `src-tauri/src/source.rs` | 原圖解碼（每張只解碼一次） |
 | `src-tauri/src/encoders/webp.rs` | libwebp 編碼、試轉清單 |
+| `src-tauri/src/encoders/avif.rs` | libavif（aom）編碼與解碼、固定參數、JPG 色彩取樣判斷 |
 | `src-tauri/src/metrics.rs` | PSNR、Tier |
 | `src-tauri/src/select.rs` | 挑選與保底規則 |
 | `src-tauri/src/scanner.rs` | 掃描、分類、撞名處理 |

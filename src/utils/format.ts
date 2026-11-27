@@ -1,4 +1,4 @@
-import type { FileResult, Psnr } from "../api/tauri";
+import type { FileResult, OutputFormat, Psnr } from "../api/tauri";
 
 /** 位元組轉成易讀大小，負值保留正負號。 */
 export function formatSize(bytes: number): string {
@@ -20,9 +20,13 @@ export function savedPct(orig: number, out: number): number {
   return orig > 0 ? ((orig - out) / orig) * 100 : 0;
 }
 
-/** 試轉名稱 → 畫面文字：lossless → 無損 z9、lossy_90 → q90、near_95 → 近無損 95 */
+export const formatName = (f: OutputFormat) => (f === "webp" ? "WebP" : "AVIF");
+
+/** 試轉名稱 → 畫面文字：lossless → 無損 z9、lossy_90 → q90、near_95 → 近無損 95、avif_q80_s3_444 → q80 s3 4:4:4 */
 export function trialLabel(name: string | null): string {
   if (!name) return "—";
+  const avif = name.match(/^avif_q(\d+)_s(\d+)_(\d)(\d)(\d)$/);
+  if (avif) return `q${avif[1]} s${avif[2]} ${avif[3]}:${avif[4]}:${avif[5]}`;
   if (name === "lossless") return "無損 z9";
   const lossy = name.match(/^lossy_(\d+)$/);
   if (lossy) return `q${lossy[1]}`;

@@ -4,6 +4,7 @@ import { Channel, invoke } from "@tauri-apps/api/core";
 export type Mode = "copy" | "inPlace" | "files";
 export type Layout = "sideBySide" | "perFormatFolder";
 export type WhenLarger = "forceOutput" | "keepOriginal";
+export type OutputFormat = "webp" | "avif";
 
 export interface ScanEntry {
   relPath: string;
@@ -11,7 +12,8 @@ export interface ScanEntry {
   size: number;
   action: "convert" | "copy";
   clash: boolean;
-  outputRel: string | null;
+  /** 輸出相對路徑，不含輸出副檔名；各格式在後面加 .webp／.avif */
+  outputBase: string | null;
 }
 
 export interface ScanResult {
@@ -33,6 +35,7 @@ export interface JobOptions {
   deleteOriginal: boolean;
   outputLayout: Layout;
   whenLarger: WhenLarger;
+  outputFormats: OutputFormat[];
 }
 
 export type Psnr = number | "inf";
@@ -40,7 +43,7 @@ export type Status = "ok" | "larger" | "failed";
 
 export interface FileResult {
   path: string;
-  format: "webp" | "avif";
+  format: OutputFormat;
   status: Status;
   written: boolean;
   origBytes: number;
@@ -56,8 +59,9 @@ export type ProgressEvent =
   | { kind: "jobStarted"; total: number; copyTotal: number; concurrency: number; outputRoot: string | null }
   | { kind: "copyProgress"; done: number; total: number }
   | { kind: "fileStarted"; path: string }
-  | { kind: "trialStarted"; path: string; index: number; total: number; name: string }
-  | { kind: "fileDone"; result: FileResult }
+  | { kind: "trialStarted"; path: string; format: OutputFormat; index: number; total: number; name: string }
+  // 一張圖的所有格式處理完才送一次
+  | { kind: "fileDone"; path: string; results: FileResult[] }
   | { kind: "jobDone"; canceled: boolean; elapsedMs: number; error: string | null };
 
 export const api = {

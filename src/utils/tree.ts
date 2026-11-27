@@ -14,7 +14,8 @@ export function buildTree<T>(items: T[], pathOf: (t: T) => string): TreeNode<T>[
     parts.forEach((part, i) => {
       const id = parts.slice(0, i + 1).join("/");
       const isLeaf = i === parts.length - 1;
-      let child = node.children!.find((c) => c.name === part && !!c.children === !isLeaf);
+      // 葉節點不合併：同一張圖選兩種格式時會有兩筆同路徑的結果
+      let child = isLeaf ? undefined : node.children!.find((c) => c.name === part && !!c.children);
       if (!child) {
         child = isLeaf ? { id, name: part, item } : { id, name: part, children: [] };
         node.children!.push(child);

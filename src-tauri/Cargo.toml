@@ -27,7 +27,12 @@ image = { version = "0.25.10", default-features = false, features = ["jpeg", "pn
 walkdir = "2.5.1"
 rayon = "1.12.0"
 tauri-plugin-dialog = "2.8.4"
+libavif-sys = { version = "0.18.0", default-features = false, features = ["codec-aom"] }
 
+[lints.rust]
+# libaom-sys 用 nasm 組譯的 .o 沒有 macOS 平台標記，每次連結 ld 都會印一長串
+# 「no platform load command found」。內容無害（ld 自己會假設為 macOS），關掉以免蓋掉真正的警告。
+linker_messages = "allow"
 
 # Read the optimization guideline for more details: https://tauri.app/concept/size/#cargo-configuration
 [profile.release]

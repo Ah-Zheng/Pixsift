@@ -5,20 +5,47 @@ import { revealItemInDir } from "@tauri-apps/plugin-opener";
 import SegmentedControl from "../components/SegmentedControl.vue";
 import FolderToggle from "../components/FolderToggle.vue";
 import { useJobStore } from "../stores/job";
-import { api, type FileResult, type Status } from "../api/tauri";
+import { api, type FileResult, type OutputFormat, type Status } from "../api/tauri";
 import { buildTree, flatten, folderIds, leaves } from "../utils/tree";
-import { formatDuration, formatSize, qualityLabel, savedPct, toCsv, trialLabel } from "../utils/format";
+import { formatDuration, formatName, formatSize, qualityLabel, savedPct, toCsv, trialLabel } from "../utils/format";
 
 const store = useJobStore();
 const run = store.run;
-const results = computed(() => [...run.results].sort((a, b) => a.path.localeCompare(b.path)));
+const results = computed(() =>
+  [...run.results].sort((a, b) => a.path.localeCompare(b.path) || a.format.localeCompare(b.format)),
+);
+const imageCount = computed(() => new Set(results.value.map((r) => r.path)).size);
 
 const count = (s: Status) => results.value.filter((r) => r.status === s).length;
 const written = computed(() => results.value.filter((r) => r.written && r.outBytes !== null));
-const origTotal = computed(() => written.value.reduce((s, r) => s + r.origBytes, 0));
-const outTotal = computed(() => written.value.reduce((s, r) => s + (r.outBytes ?? 0), 0));
-const totalPct = computed(() => savedPct(origTotal.value, outTotal.value));
-const outBarW = computed(() => (origTotal.value ? Math.min(100, (outTotal.value / origTotal.value) * 100) : 0));
+
+// 總計分格式算：同一張原圖的 WebP 與 AVIF 不能相加
+const ORDER: OutputFormat[] = ["webp", "avif"];
+const totals = computed(() => {
+  const list = ORDER.filter((f) => results.value.some((r) => r.format === f)).map((f) => {
+    const w = written.value.filter((r) => r.format === f);
+    const orig = w.reduce((s, r) => s + r.origBytes, 0);
+    const out = w.reduce((s, r) => s + (r.outBytes ?? 0), 0);
+    return { format: f, orig, out, pct: savedPct(orig, out) };
+  });
+  const maxOrig = Math.max(0, ...list.map((t) => t.orig));
+  return list.map((t) => ({ ...t, barW: maxOrig ? Math.min(100, (t.out / maxOrig) * 100) : 0 }));
+});
+const origTotal = computed(() => Math.max(0, ...totals.value.map((t) => t.orig)));
+
+// 同一張圖有兩種格式的輸出大小時，標出較小的那份（一樣大就不標）
+const smaller = computed(() => {
+  const groups = new Map<string, FileResult[]>();
+  for (const r of results.value) if (r.outBytes !== null) groups.set(r.path, [...(groups.get(r.path) ?? []), r]);
+  const marked = new Set<FileResult>();
+  for (const g of groups.values()) {
+    if (g.length < 2) continue;
+    const min = Math.min(...g.map((r) => r.outBytes!));
+    const best = g.filter((r) => r.outBytes === min);
+    if (best.length === 1) marked.add(best[0]);
+  }
+  return marked;
+});
 
 type Filter = "all" | Status;
 const filter = ref<Filter>("all");
@@ -39,8 +66,8 @@ function fileRow(r: FileResult, name: string, indent: number) {
   const has = r.outBytes !== null;
   const p = has ? savedPct(r.origBytes, r.outBytes!) : 0;
   return {
-    key: r.path, folder: false as const, open: false, name, indent, count: "", result: r,
-    fmt: r.format === "webp" ? "WebP" : "AVIF",
+    key: `${r.path}:${r.format}`, folder: false as const, open: false, name, indent, count: "", result: r,
+    fmt: formatName(r.format), smaller: smaller.value.has(r),
     orig: formatSize(r.origBytes),
     out: has ? formatSize(r.outBytes!) + (r.written ? "" : "（未寫出）") : "—",
     saved: has ? formatSize(r.origBytes - r.outBytes!) : "—",
@@ -64,17 +91,26 @@ const rows = computed(() => {
   return flatten(tree.value, collapsed.value).map(({ node, depth, open }) => {
     if (!node.children) return fileRow(node.item!, node.name, depth * 18 + 20);
     const ls = leaves(node);
-    const w = ls.filter((r) => r.written && r.outBytes !== null);
-    const o = w.reduce((s, r) => s + r.origBytes, 0);
-    const u = w.reduce((s, r) => s + (r.outBytes ?? 0), 0);
     const nFailed = ls.filter((r) => r.status === "failed").length;
     const nLarger = ls.filter((r) => r.status === "larger").length;
-    const p = savedPct(o, u);
     const parts = [nFailed && `${nFailed} 失敗`, nLarger && `${nLarger} 體積變大`].filter(Boolean);
+    // 輸出、減少、壓縮率只在單一格式時加總；兩種格式時改在備註分別列出壓縮率，避免同一張原圖算兩次
+    const per = totals.value.map((t) => {
+      const w = ls.filter((r) => r.format === t.format && r.written && r.outBytes !== null);
+      const o = w.reduce((s, r) => s + r.origBytes, 0);
+      const u = w.reduce((s, r) => s + (r.outBytes ?? 0), 0);
+      return { format: t.format, o, u, p: savedPct(o, u) };
+    });
+    const single = per.length === 1 ? per[0] : null;
+    const origAll = new Map(ls.map((r) => [r.path, r.origBytes]));
+    const o = [...origAll.values()].reduce((s, b) => s + b, 0);
+    if (!single) parts.push(...per.filter((x) => x.o).map((x) => `${formatName(x.format)} ${x.p.toFixed(1)}%`));
+    const hasOut = !!single?.o;
     return {
-      key: "dir:" + node.id, folder: true as const, open, name: node.name, indent: depth * 18, count: `${ls.length} 個檔案`, id: node.id,
-      result: null, fmt: "", orig: o ? formatSize(o) : "—", out: o ? formatSize(u) : "—", saved: o ? formatSize(o - u) : "—",
-      pct: o ? `${p.toFixed(1)}%` : "—", barW: o && p > 0 ? Math.min(100, p) : null, quality: "", trial: "",
+      key: "dir:" + node.id, folder: true as const, open, name: node.name, indent: depth * 18, count: `${origAll.size} 張`, id: node.id,
+      result: null, fmt: "", smaller: false, orig: formatSize(o),
+      out: hasOut ? formatSize(single!.u) : "—", saved: hasOut ? formatSize(single!.o - single!.u) : "—",
+      pct: hasOut ? `${single!.p.toFixed(1)}%` : "—", barW: hasOut && single!.p > 0 ? Math.min(100, single!.p) : null, quality: "", trial: "",
       status: null, note: parts.length ? parts.join("、") : "全部成功",
       noteTone: nFailed ? "var(--danger)" : nLarger ? "var(--warn)" : "var(--ok)",
     };
@@ -106,7 +142,7 @@ const revealTarget = computed(() => written.value[0]?.outputPath ?? run.outputRo
     <div class="toolbar" style="gap: 8px 16px">
       <h1 style="font-size: 15px; font-weight: 600">{{ run.canceled ? "已取消" : "轉檔完成" }}</h1>
       <span style="font-size: 12px; color: var(--text-2)">
-        {{ run.canceled ? `完成 ${results.length} / ${run.total} 張` : `共 ${results.length} 張` }}，耗時 {{ formatDuration(run.elapsedMs) }}
+        {{ run.canceled ? `完成 ${imageCount} / ${run.total} 張` : `共 ${imageCount} 張` }}<template v-if="totals.length > 1">（{{ results.length }} 個輸出）</template>，耗時 {{ formatDuration(run.elapsedMs) }}
       </span>
       <div class="actions">
         <button type="button" class="btn" style="min-height: 30px" :disabled="!revealTarget" @click="reveal(revealTarget)">在 Finder 顯示</button>
@@ -118,20 +154,22 @@ const revealTarget = computed(() => written.value[0]?.outputPath ?? run.outputRo
 
     <section aria-label="總計" class="summary">
       <div class="totals">
-        <div class="saved">
-          <span style="color: var(--text-2)">共省下</span>
-          <span class="big">{{ formatSize(origTotal - outTotal) }}</span>
-          <span class="big-pct">{{ totalPct.toFixed(1) }}%</span>
+        <div class="saved-list">
+          <div v-for="t in totals" :key="t.format" class="saved">
+            <span style="color: var(--text-2)">{{ totals.length > 1 ? `${formatName(t.format)} 省下` : "共省下" }}</span>
+            <span class="big">{{ formatSize(t.orig - t.out) }}</span>
+            <span class="big-pct">{{ t.pct.toFixed(1) }}%</span>
+          </div>
         </div>
         <div class="bars">
           <div class="bar-row">
             <span class="bar-label">原始</span>
             <div class="bar orig">{{ formatSize(origTotal) }}</div>
           </div>
-          <div class="bar-row">
-            <span class="bar-label">輸出</span>
+          <div v-for="t in totals" :key="t.format" class="bar-row">
+            <span class="bar-label">{{ totals.length > 1 ? formatName(t.format) : "輸出" }}</span>
             <div style="flex: 1 1 0; min-width: 0">
-              <div class="bar out" :style="{ width: outBarW + '%' }">{{ formatSize(outTotal) }}</div>
+              <div class="bar out" :style="{ width: t.barW + '%' }">{{ formatSize(t.out) }}</div>
             </div>
           </div>
         </div>
@@ -176,7 +214,7 @@ const revealTarget = computed(() => written.value[0]?.outputPath ?? run.outputRo
                   <span v-else class="mono">{{ r.name }}</span>
                 </div>
               </td>
-              <td>{{ r.fmt }}</td>
+              <td>{{ r.fmt }}<span v-if="r.smaller" class="smaller">較小</span></td>
               <td class="num">{{ r.orig }}</td>
               <td class="num">{{ r.out }}</td>
               <td class="num">{{ r.saved }}</td>
@@ -211,12 +249,13 @@ const revealTarget = computed(() => written.value[0]?.outputPath ?? run.outputRo
 .actions { margin-left: auto; display: flex; flex-wrap: wrap; gap: 8px; }
 .summary { flex: none; display: flex; flex-wrap: wrap; align-items: center; gap: 16px 48px; padding: 18px 20px; background: var(--surface); border-bottom: 1px solid var(--line); }
 .totals { flex: 1 1 420px; min-width: 0; display: flex; flex-direction: column; gap: 10px; }
+.saved-list { display: flex; flex-wrap: wrap; gap: 4px 32px; }
 .saved { display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 10px; }
 .big { font-size: 28px; font-weight: 600; color: var(--accent-text); line-height: 1.1; }
 .big-pct { font-size: 15px; font-weight: 600; color: var(--accent-text); }
 .bars { display: flex; flex-direction: column; gap: 6px; }
 .bar-row { display: flex; align-items: center; gap: 10px; }
-.bar-label { flex: none; width: 32px; font-size: 12px; color: var(--text-2); }
+.bar-label { flex: none; width: 36px; font-size: 12px; color: var(--text-2); }
 .bar { height: 22px; border-radius: 4px; display: flex; align-items: center; padding: 0 8px; font-size: 12px; font-weight: 600; }
 .bar.orig { flex: 1 1 0; min-width: 0; background: var(--track); justify-content: flex-end; }
 .bar.out { min-width: 72px; background: var(--accent); color: var(--on-accent); }
@@ -233,5 +272,6 @@ const revealTarget = computed(() => written.value[0]?.outputPath ?? run.outputRo
 .pct-cell { display: flex; align-items: center; justify-content: flex-end; gap: 8px; }
 .mini { display: inline-block; width: 56px; height: 6px; border-radius: 3px; background: var(--track); overflow: hidden; }
 .mini > span { display: block; height: 100%; background: var(--accent-bar); }
+.smaller { margin-left: 6px; font-size: 11.5px; color: var(--ok); }
 .err { margin-left: 8px; color: var(--danger-text); font-size: 12px; }
 </style>

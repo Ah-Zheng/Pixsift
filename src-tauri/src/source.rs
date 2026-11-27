@@ -9,11 +9,14 @@ pub struct SourceImage {
     pub rgba: Vec<u8>,
     /// 原圖是否帶 alpha 通道（不代表一定有透明像素）。
     pub has_alpha: bool,
+    /// 原圖是灰階（AVIF 的 auto 色彩取樣會用 400）。
+    pub is_gray: bool,
 }
 
 pub fn load(path: &Path) -> Result<SourceImage, String> {
     let img = image::open(path).map_err(|e| format!("無法解碼 {}：{e}", path.display()))?;
     let has_alpha = img.color().has_alpha();
+    let is_gray = !img.color().has_color();
     let rgba = img.to_rgba8();
     let (width, height) = rgba.dimensions();
     Ok(SourceImage {
@@ -21,5 +24,6 @@ pub fn load(path: &Path) -> Result<SourceImage, String> {
         height,
         rgba: rgba.into_raw(),
         has_alpha,
+        is_gray,
     })
 }
