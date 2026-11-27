@@ -10,7 +10,7 @@ use serde::{Deserialize, Serialize};
 use crate::encoders::{avif, webp};
 use crate::metrics::{Psnr, psnr_rgba};
 use crate::scanner::{self, Action, Entry, ScanResult, SourceKind};
-use crate::select::{Candidate, Selection, select};
+use crate::select::{Candidate, Selection, bisect, bisect_steps, select};
 use crate::source::{self, SourceImage};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
@@ -69,6 +69,9 @@ pub struct JobOptions {
     /// 要輸出的格式，至少一種；同一張圖依 WebP、AVIF 的順序處理，原圖只解碼一次。
     #[serde(default = "default_formats")]
     pub output_formats: Vec<Format>,
+    /// AVIF 的參數策略，預設固定參數。
+    #[serde(default)]
+    pub avif_strategy: avif::AvifStrategy,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
@@ -243,6 +246,9 @@ fn normalized_formats(opts: &JobOptions) -> Result<Vec<Format>, String> {
     formats.dedup();
     if formats.is_empty() {
         return Err("請至少選擇一種輸出格式".into());
+    }
+    if formats.contains(&Format::Avif) {
+        opts.avif_strategy.validate()?;
     }
     Ok(formats)
 }
@@ -518,19 +524,38 @@ fn select_format(ctx: &Ctx, e: &Entry, src: &SourceImage, format: Format) -> Opt
                 std::fs::read(&e.abs_path).ok()
             };
             let yuv = avif::resolve_yuv(params.yuv, src, jpeg.as_deref());
-            let name = params.name(yuv);
-            select(e.size, [name], |name| {
-                if ctx.canceled() {
-                    return None;
+            let encode = |p: avif::AvifParams| {
+                let name = p.name(yuv);
+                avif::encode(src, p, yuv, ctx.avif_threads).and_then(|data| {
+                    let (_, _, px) = avif::decode_rgba(&data)?;
+                    Ok(Candidate::new(name, data, psnr_rgba(&src.rgba, &px)?))
+                })
+            };
+            match ctx.opts.avif_strategy {
+                avif::AvifStrategy::Fixed => select(e.size, [params], |p| {
+                    if ctx.canceled() {
+                        return None;
+                    }
+                    started(1, 1, &p.name(yuv));
+                    Some(encode(p))
+                }),
+                avif::AvifStrategy::Search {
+                    min_quality,
+                    max_quality,
+                } => {
+                    // 範圍已在 normalized_formats 驗證過
+                    let levels = avif::search_levels(min_quality, max_quality).unwrap_or_default();
+                    let total = bisect_steps(levels.len());
+                    bisect(e.size, &levels, |quality, step| {
+                        if ctx.canceled() {
+                            return None;
+                        }
+                        let p = avif::AvifParams { quality, ..params };
+                        started(step, total, &p.name(yuv));
+                        Some(encode(p))
+                    })
                 }
-                started(1, 1, &name);
-                Some(
-                    avif::encode(src, params, yuv, ctx.avif_threads).and_then(|data| {
-                        let (_, _, px) = avif::decode_rgba(&data)?;
-                        Ok(Candidate::new(name, data, psnr_rgba(&src.rgba, &px)?))
-                    }),
-                )
-            })
+            }
         }
     };
     (!matches!(selection, Selection::Canceled)).then_some(selection)
@@ -621,6 +646,7 @@ mod tests {
             output_layout: Layout::SideBySide,
             when_larger: WhenLarger::ForceOutput,
             output_formats: vec![Format::Webp],
+            avif_strategy: avif::AvifStrategy::Fixed,
         }
     }
 
@@ -815,6 +841,50 @@ mod tests {
         assert_eq!(fmts.first(), Some(&Format::Webp));
         assert_eq!(fmts.last(), Some(&Format::Avif));
         assert!(leftover_tmp(&root).is_empty());
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn avif_quality_search_reports_steps_and_choice() {
+        let root = tmpdir("avif-search");
+        write_png(&root.join("a.png"), 48, 32);
+        let mut o = opts(&root, None, Mode::InPlace);
+        o.output_formats = vec![Format::Avif];
+        o.avif_strategy = avif::AvifStrategy::Search {
+            min_quality: 50,
+            max_quality: 95,
+        };
+        let ev = collect(&o, &AtomicBool::new(false));
+        let steps: Vec<(usize, usize, String)> = ev
+            .iter()
+            .filter_map(|e| match e {
+                ProgressEvent::TrialStarted {
+                    index, total, name, ..
+                } => Some((*index, *total, name.clone())),
+                _ => None,
+            })
+            .collect();
+        assert!(!steps.is_empty() && steps.len() <= 4, "{steps:?}");
+        assert!(steps.iter().all(|s| s.1 == 4), "10 級最多 4 次：{steps:?}");
+        assert_eq!(steps[0].2, "avif_q75_s3_444", "第一次試中間那級");
+        let r = &results(&ev)[0];
+        assert_ne!(r.status, Status::Failed, "{r:?}");
+        let trial = r.trial.as_deref().unwrap();
+        assert!(steps.iter().any(|s| s.2 == trial), "採用的是試過的其中一組");
+        assert!(root.join("a.avif").exists());
+
+        // 不合法的範圍：整個工作直接回報錯誤，不寫任何檔
+        o.avif_strategy = avif::AvifStrategy::Search {
+            min_quality: 90,
+            max_quality: 50,
+        };
+        assert!(preflight(&o).is_err());
+        let ev = collect(&o, &AtomicBool::new(false));
+        assert!(matches!(
+            ev.last(),
+            Some(ProgressEvent::JobDone { error: Some(_), .. })
+        ));
+        assert!(results(&ev).is_empty());
         std::fs::remove_dir_all(root).unwrap();
     }
 

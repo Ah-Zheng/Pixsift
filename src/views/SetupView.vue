@@ -12,7 +12,7 @@ import { formatSize } from "../utils/format";
 import { shortPath } from "../utils/path";
 
 const store = useJobStore();
-const { scan, mode, target, webp, avif, layout, deleteOriginal, concurrency, whenLarger } = storeToRefs(store);
+const { scan, mode, target, webp, avif, layout, deleteOriginal, concurrency, whenLarger, avifMode, avifMin, avifMax } = storeToRefs(store);
 
 const isFiles = computed(() => scan.value?.kind === "files");
 const modeOptions = computed(() => [
@@ -98,6 +98,12 @@ const clashNote = computed(() => {
 function outName(base: string) {
   return `${base.split("/").pop()}.${store.formats[0] ?? "webp"}`;
 }
+
+const avifDesc = computed(() =>
+  avifMode.value === "search"
+    ? `品質搜尋 q${avifMin.value}–${avifMax.value}：找 PSNR ≥ 40 的最小檔（約固定參數的 4 倍時間）`
+    : "固定參數：PNG q80 s3 4:4:4、JPG q75 s4（編碼較慢）",
+);
 
 const trialOrder = "無損(PNG) → q90 → q95 → q100 → q85 → q80 → 近無損95 → 近無損90";
 </script>
@@ -198,7 +204,7 @@ const trialOrder = "無損(PNG) → q90 → q95 → q100 → q85 → q80 → 近
             <label class="switch-row">
               <span class="switch-text">
                 <span style="font-weight: 600">AVIF</span>
-                <span class="desc">固定參數：PNG q80 s3 4:4:4、JPG q75 s4（編碼較慢）</span>
+                <span class="desc">{{ avifDesc }}</span>
               </span>
               <input v-model="avif" class="sw" type="checkbox" role="switch" />
             </label>
@@ -229,8 +235,21 @@ const trialOrder = "無損(PNG) → q90 → q95 → q100 → q85 → q80 → 近
               </label>
               <label class="field-label col">WebP 試轉順序<textarea class="input" rows="2" readonly style="padding: 6px 8px; resize: vertical">{{ trialOrder }}</textarea></label>
               <label class="field-label col">AVIF 策略
-                <select class="input" disabled title="品質搜尋尚未實作" style="padding: 0 6px"><option>固定參數</option><option>品質搜尋（尚未支援）</option></select>
+                <select v-model="avifMode" class="input" style="padding: 0 6px">
+                  <option value="fixed">固定參數（同 convert_to_webp.sh）</option>
+                  <option value="search">品質搜尋（PSNR ≥ 40 的最小檔）</option>
+                </select>
               </label>
+              <fieldset v-if="avifMode === 'search'" class="range">
+                <legend class="field-label">AVIF 品質範圍</legend>
+                <div class="range-row">
+                  <label class="field-label col">最低<input v-model.number="avifMin" class="input" type="number" min="0" max="100" step="5" /></label>
+                  <span aria-hidden="true" style="padding-top: 18px; color: var(--text-2)">–</span>
+                  <label class="field-label col">最高<input v-model.number="avifMax" class="input" type="number" min="0" max="100" step="5" /></label>
+                </div>
+                <p class="desc">每 5 一級二分搜尋，50–95 時每張最多編碼 4 次；速度與色彩取樣沿用固定參數。達不到 40 dB 時取畫質最高的一級。</p>
+                <p v-if="store.avifRangeError" role="alert" style="font-size: 12px; color: var(--danger)">{{ store.avifRangeError }}</p>
+              </fieldset>
             </div>
           </details>
         </div>
@@ -289,6 +308,9 @@ const trialOrder = "無損(PNG) → q90 → q95 → q100 → q85 → q80 → 近
 .radio { display: flex; align-items: flex-start; gap: 10px; cursor: pointer; }
 .radio input { width: 16px; height: 16px; margin: 2px 0 0; accent-color: var(--accent-bar); }
 .radio-text { display: flex; flex-direction: column; gap: 1px; }
+.range { border: 0; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 4px; min-width: 0; }
+.range-row { display: flex; gap: 8px; }
+.range-row .col { flex: 1 1 0; min-width: 0; }
 .advanced { display: flex; flex-direction: column; gap: 10px; padding-top: 10px; }
 .start { flex: none; padding: 12px 16px; background: var(--bar); border-top: 1px solid var(--line); }
 .start-btn { width: 100%; min-height: 36px; border-radius: 8px; }

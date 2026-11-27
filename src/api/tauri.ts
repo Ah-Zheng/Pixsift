@@ -5,6 +5,8 @@ export type Mode = "copy" | "inPlace" | "files";
 export type Layout = "sideBySide" | "perFormatFolder";
 export type WhenLarger = "forceOutput" | "keepOriginal";
 export type OutputFormat = "webp" | "avif";
+/** AVIF 參數策略（src-tauri/src/encoders/avif.rs 的 AvifStrategy） */
+export type AvifStrategy = { kind: "fixed" } | { kind: "search"; minQuality: number; maxQuality: number };
 
 export interface ScanEntry {
   relPath: string;
@@ -36,6 +38,7 @@ export interface JobOptions {
   outputLayout: Layout;
   whenLarger: WhenLarger;
   outputFormats: OutputFormat[];
+  avifStrategy: AvifStrategy;
 }
 
 /** 開始前的預檢摘要（src-tauri/src/job.rs 的 Preflight） */

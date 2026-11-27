@@ -31,7 +31,7 @@ const scan: ScanResult = {
 let canceled = false;
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 
-async function fakeJob(formats: OutputFormat[], send: (e: ProgressEvent) => void) {
+async function fakeJob(formats: OutputFormat[], avifSearch: boolean, send: (e: ProgressEvent) => void) {
   canceled = false;
   const t0 = Date.now();
   const conv = entries.filter((e) => e.action === "convert");
@@ -46,9 +46,13 @@ async function fakeJob(formats: OutputFormat[], send: (e: ProgressEvent) => void
     const results: FileResult[] = [];
     for (const format of formats) {
       const isWebp = format === "webp";
-      const avifName = e.ext === "png" ? "avif_q80_s3_444" : "avif_q75_s4_420";
-      for (let t = 0; t < (isWebp ? 2 : 1); t++) {
-        send({ kind: "trialStarted", path: e.relPath, format, index: t + 1, total: isWebp ? 8 : 1, name: isWebp ? trials[t] : avifName });
+      const [q, s, yuv] = e.ext === "png" ? [80, 3, "444"] : [75, 4, "420"];
+      const avifName = avifSearch ? `avif_q65_s${s}_${yuv}` : `avif_q${q}_s${s}_${yuv}`;
+      const searchQ = [75, 60, 65];
+      const steps = isWebp ? 2 : avifSearch ? 3 : 1;
+      for (let t = 0; t < steps; t++) {
+        const name = isWebp ? trials[t] : avifSearch ? `avif_q${searchQ[t]}_s${s}_${yuv}` : avifName;
+        send({ kind: "trialStarted", path: e.relPath, format, index: t + 1, total: isWebp ? 8 : avifSearch ? 4 : 1, name });
         await sleep(isWebp ? 250 : 400);
       }
       const out = larger ? Math.round(e.size * 1.1) : Math.round(e.size * (isWebp ? 0.45 : 0.32));
@@ -86,7 +90,7 @@ export function installMockBackend() {
           clashGroups: scan.clashGroups, deleteCount: o.mode === "inPlace" && o.deleteOriginal ? conv.length : 0,
         };
       }
-      case "start_job": fakeJob(a.options.outputFormats, (e) => a.onEvent.onmessage(e)); return 1;
+      case "start_job": fakeJob(a.options.outputFormats, a.options.avifStrategy?.kind === "search", (e) => a.onEvent.onmessage(e)); return 1;
       case "cancel_job": canceled = true; return null;
       case "plugin:path|resolve_directory": return "/Users/demo";
       case "plugin:dialog|open": return "/Users/demo/Projects/site/public/img";

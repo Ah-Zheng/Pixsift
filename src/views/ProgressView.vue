@@ -45,7 +45,8 @@ const targetText = computed(() => {
 
 function stepText(f: { format: OutputFormat | null; index: number; total: number; trial: string | null }) {
   if (!f.trial) return "解碼中";
-  if (f.format === "avif") return `編碼中：${trialLabel(f.trial)}`;
+  // 固定參數只編一次；品質搜尋的次數是上限，找到就可能提早結束
+  if (f.format === "avif") return f.total > 1 ? `品質搜尋 ${f.index}/${f.total}：${trialLabel(f.trial)}` : `編碼中：${trialLabel(f.trial)}`;
   return `試轉 ${f.index}/${f.total}：${trialLabel(f.trial)}`;
 }
 function stepPct(f: { index: number; total: number }) {

@@ -1,6 +1,6 @@
 import { defineStore } from "pinia";
 import { computed, reactive, ref } from "vue";
-import { api, type FileResult, type JobOptions, type Layout, type Mode, type OutputFormat, type Preflight, type ProgressEvent, type ScanResult, type WhenLarger } from "../api/tauri";
+import { api, type FileResult, type JobOptions, type Layout, type Mode, type AvifStrategy, type OutputFormat, type Preflight, type ProgressEvent, type ScanResult, type WhenLarger } from "../api/tauri";
 
 export type Step = "setup" | "progress" | "report";
 
@@ -49,6 +49,10 @@ export const useJobStore = defineStore("job", () => {
   const deleteOriginal = ref(false);
   const concurrency = ref(4);
   const whenLarger = ref<WhenLarger>("forceOutput");
+  const avifMode = ref<AvifStrategy["kind"]>("fixed");
+  /** 品質搜尋的範圍，預設 50 到 95（每 5 一級，每張最多編碼 4 次） */
+  const avifMin = ref(50);
+  const avifMax = ref(95);
 
   api.cpuCount().then((n) => (concurrency.value = n)).catch(() => {});
 
@@ -76,10 +80,18 @@ export const useJobStore = defineStore("job", () => {
   const formats = computed<OutputFormat[]>(() => [webp.value && "webp", avif.value && "avif"].filter((f): f is OutputFormat => !!f));
   const noFormat = computed(() => formats.value.length === 0);
   const formatLabel = computed(() => [webp.value && "WebP", avif.value && "AVIF"].filter(Boolean).join(" + "));
+  const avifRangeError = computed<string | null>(() => {
+    if (!avif.value || avifMode.value !== "search") return null;
+    const [lo, hi] = [avifMin.value, avifMax.value];
+    if (![lo, hi].every((q) => Number.isInteger(q) && q >= 0 && q <= 100)) return "AVIF 品質需為 0 到 100 的整數";
+    if (lo > hi) return "AVIF 最低品質不可大於最高品質";
+    return null;
+  });
   const startBlocker = computed<string | null>(() => {
     if (!scan.value) return "請先選擇來源";
     if (scan.value.convertible === 0) return "沒有可轉檔的圖片";
     if (noFormat.value) return "請至少開啟一種輸出格式";
+    if (avifRangeError.value) return avifRangeError.value;
     if (mode.value === "copy" && !target.value.trim()) return "請選擇目標資料夾";
     return null;
   });
@@ -127,6 +139,7 @@ export const useJobStore = defineStore("job", () => {
       outputLayout: layout.value,
       whenLarger: whenLarger.value,
       outputFormats: formats.value,
+      avifStrategy: avifMode.value === "search" ? { kind: "search", minQuality: avifMin.value, maxQuality: avifMax.value } : { kind: "fixed" },
     };
   }
 
@@ -175,6 +188,7 @@ export const useJobStore = defineStore("job", () => {
 
   return {
     step, sources, scan, scanning, scanError, mode, target, webp, avif, layout, deleteOriginal, concurrency, whenLarger,
+    avifMode, avifMin, avifMax, avifRangeError,
     formats, noFormat, formatLabel, startBlocker, run, preflight,
     setSources, requestStart, closePreflight, start, cancel, restart,
   };

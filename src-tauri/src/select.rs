@@ -36,52 +36,113 @@ pub enum Selection {
     Canceled,
 }
 
+/// 規則 1、3 的累積器：收下每個結果，最後挑出比原圖小且 Tier 最高（同 Tier 取最小）者，
+/// 沒有比原圖小的就取體積最小的保底。
+struct Picker {
+    orig_bytes: u64,
+    best: Option<Candidate>,
+    fallback: Option<Candidate>,
+    last_error: String,
+}
+
+impl Picker {
+    fn new(orig_bytes: u64) -> Self {
+        Picker {
+            orig_bytes,
+            best: None,
+            fallback: None,
+            last_error: String::from("沒有可用的試轉參數"),
+        }
+    }
+
+    fn offer(&mut self, cand: Candidate) {
+        let size = cand.data.len();
+        if (size as u64) < self.orig_bytes {
+            let better = self
+                .best
+                .as_ref()
+                .is_none_or(|b| cand.tier > b.tier || (cand.tier == b.tier && size < b.data.len()));
+            if better {
+                self.best = Some(cand);
+            }
+        } else if self.fallback.as_ref().is_none_or(|f| size < f.data.len()) {
+            self.fallback = Some(cand);
+        }
+    }
+
+    fn has_tier_40(&self) -> bool {
+        self.best.as_ref().is_some_and(|b| b.tier == 40)
+    }
+
+    fn finish(self) -> Selection {
+        match (self.best, self.fallback) {
+            (Some(b), _) => Selection::Smaller(b),
+            (None, Some(f)) => Selection::Larger(f),
+            (None, None) => Selection::Failed(self.last_error),
+        }
+    }
+}
+
 /// 逐一跑試轉並挑選。`run` 回傳 `None` 代表已取消。
 pub fn select<I, F>(orig_bytes: u64, trials: I, mut run: F) -> Selection
 where
     I: IntoIterator,
     F: FnMut(I::Item) -> Option<Result<Candidate, String>>,
 {
-    let mut best: Option<Candidate> = None;
-    let mut fallback: Option<Candidate> = None;
-    let mut last_error = String::from("沒有可用的試轉參數");
-
+    let mut picker = Picker::new(orig_bytes);
     for trial in trials {
-        let cand = match run(trial) {
+        match run(trial) {
             None => return Selection::Canceled,
-            Some(Err(e)) => {
-                last_error = e;
-                continue;
-            }
-            Some(Ok(c)) => c,
-        };
-        let size = cand.data.len() as u64;
-        if size < orig_bytes {
-            let better = match &best {
-                None => true,
-                Some(b) => {
-                    cand.tier > b.tier || (cand.tier == b.tier && cand.data.len() < b.data.len())
+            Some(Err(e)) => picker.last_error = e,
+            Some(Ok(c)) => {
+                picker.offer(c);
+                if picker.has_tier_40() {
+                    break;
                 }
-            };
-            if better {
-                best = Some(cand);
             }
-            if best.as_ref().is_some_and(|b| b.tier == 40) {
-                break;
-            }
-        } else if fallback
-            .as_ref()
-            .is_none_or(|f| cand.data.len() < f.data.len())
-        {
-            fallback = Some(cand);
         }
     }
+    picker.finish()
+}
 
-    match (best, fallback) {
-        (Some(b), _) => Selection::Smaller(b),
-        (None, Some(f)) => Selection::Larger(f),
-        (None, None) => Selection::Failed(last_error),
+/// 二分搜尋最多要跑幾次（`levels` 有 n 級時為 ⌊log2 n⌋ + 1）。
+pub fn bisect_steps(n: usize) -> usize {
+    if n == 0 { 0 } else { n.ilog2() as usize + 1 }
+}
+
+/// 品質二分搜尋：`levels` 由低到高排列，找出 Tier 40 的最低一級。
+/// 畫質大致隨品質上升，所以達標就往低找、未達標（或編碼失敗）就往高找。
+/// 試過的結果照規則 1、3 挑選、不早停，因此找不到 Tier 40 時仍取 Tier 最高的那份。
+/// `run` 收到品質與第幾次（從 1 起算），回傳 `None` 代表已取消。
+pub fn bisect<T: Copy, F>(orig_bytes: u64, levels: &[T], mut run: F) -> Selection
+where
+    F: FnMut(T, usize) -> Option<Result<Candidate, String>>,
+{
+    let mut picker = Picker::new(orig_bytes);
+    let (mut lo, mut hi) = (0usize, levels.len());
+    let mut step = 0;
+    while lo < hi {
+        let mid = lo + (hi - lo) / 2;
+        step += 1;
+        let good = match run(levels[mid], step) {
+            None => return Selection::Canceled,
+            Some(Err(e)) => {
+                picker.last_error = e;
+                false
+            }
+            Some(Ok(c)) => {
+                let good = c.tier == 40;
+                picker.offer(c);
+                good
+            }
+        };
+        if good {
+            hi = mid;
+        } else {
+            lo = mid + 1;
+        }
     }
+    picker.finish()
 }
 
 #[cfg(test)]
@@ -182,5 +243,71 @@ mod tests {
         });
         assert!(matches!(sel, Selection::Canceled));
         assert_eq!(calls, 1);
+    }
+
+    /// 假的品質曲線：品質 q 的體積為 q×10，PSNR 為 q/2。
+    fn curve(q: i32) -> Candidate {
+        Candidate::new(
+            format!("q{q}"),
+            vec![0; q as usize * 10],
+            Psnr::Db(q as f64 / 2.0),
+        )
+    }
+
+    #[test]
+    fn bisect_finds_lowest_tier_40_level() {
+        let levels: Vec<i32> = (50..=100).step_by(5).collect(); // 11 級
+        let mut tried = Vec::new();
+        let sel = bisect(10_000, &levels, |q, step| {
+            tried.push((q, step));
+            Some(Ok(curve(q)))
+        });
+        assert_eq!(name(&sel), "q80", "PSNR 40 的最低品質");
+        assert!(tried.len() <= bisect_steps(levels.len()), "{tried:?}");
+        assert_eq!(
+            tried.iter().map(|t| t.1).collect::<Vec<_>>(),
+            (1..=tried.len()).collect::<Vec<_>>()
+        );
+    }
+
+    #[test]
+    fn bisect_without_tier_40_keeps_best_tier() {
+        let levels = [50, 60, 70]; // PSNR 25、30、35，到不了 40
+        let sel = bisect(10_000, &levels, |q, _| Some(Ok(curve(q))));
+        assert!(matches!(sel, Selection::Smaller(_)));
+        assert_eq!(name(&sel), "q70");
+    }
+
+    #[test]
+    fn bisect_larger_than_original_falls_back_to_smallest() {
+        let sel = bisect(100, &[80, 90, 100], |q, _| Some(Ok(curve(q))));
+        assert!(matches!(sel, Selection::Larger(_)));
+        assert_eq!(name(&sel), "q80");
+    }
+
+    #[test]
+    fn bisect_treats_error_as_not_good_enough() {
+        let sel = bisect(10_000, &[60, 80, 90], |q, _| {
+            if q == 80 {
+                Some(Err("壞".into()))
+            } else {
+                Some(Ok(curve(q)))
+            }
+        });
+        assert_eq!(name(&sel), "q90");
+        let sel = bisect(10_000, &[80], |_, _| Some(Err("壞".into())));
+        assert!(matches!(sel, Selection::Failed(ref e) if e == "壞"));
+    }
+
+    #[test]
+    fn bisect_cancel_and_steps() {
+        assert!(matches!(
+            bisect(10, &[1, 2], |_: i32, _| None),
+            Selection::Canceled
+        ));
+        assert_eq!(bisect_steps(0), 0);
+        assert_eq!(bisect_steps(1), 1);
+        assert_eq!(bisect_steps(9), 4);
+        assert_eq!(bisect_steps(11), 4);
     }
 }

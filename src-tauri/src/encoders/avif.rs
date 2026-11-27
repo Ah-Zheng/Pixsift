@@ -88,6 +88,51 @@ pub fn script_params(is_png: bool) -> AvifParams {
     }
 }
 
+/// AVIF 的參數策略。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(
+    tag = "kind",
+    rename_all = "camelCase",
+    rename_all_fields = "camelCase"
+)]
+pub enum AvifStrategy {
+    /// 照 `convert_to_webp.sh` 每張編碼一次（`script_params`）。
+    #[default]
+    Fixed,
+    /// 在品質範圍內二分搜尋 PSNR ≥ 40 的最低品質；速度與色彩取樣沿用固定參數。
+    Search { min_quality: i32, max_quality: i32 },
+}
+
+/// 品質搜尋的級距。每 5 一級，範圍 50 到 95 時有 10 級，每張最多編碼 4 次。
+pub const SEARCH_STEP: i32 = 5;
+
+/// 品質搜尋要試的品質，由低到高；最高一級一定是 `max`。
+pub fn search_levels(min: i32, max: i32) -> Result<Vec<i32>, String> {
+    if !(0..=100).contains(&min) || !(0..=100).contains(&max) {
+        return Err(format!("AVIF 品質範圍需在 0 到 100：{min} 到 {max}"));
+    }
+    if min > max {
+        return Err(format!("AVIF 最低品質 {min} 不可大於最高品質 {max}"));
+    }
+    let mut levels: Vec<i32> = (min..=max).step_by(SEARCH_STEP as usize).collect();
+    if levels.last() != Some(&max) {
+        levels.push(max);
+    }
+    Ok(levels)
+}
+
+impl AvifStrategy {
+    pub fn validate(&self) -> Result<(), String> {
+        match *self {
+            AvifStrategy::Fixed => Ok(()),
+            AvifStrategy::Search {
+                min_quality,
+                max_quality,
+            } => search_levels(min_quality, max_quality).map(|_| ()),
+        }
+    }
+}
+
 /// 把 `Auto` 換成實際的色彩取樣。`jpeg_bytes` 為原始 JPG 檔內容（非 JPG 傳 None）。
 pub fn resolve_yuv(requested: Yuv, src: &SourceImage, jpeg_bytes: Option<&[u8]>) -> Yuv {
     if requested != Yuv::Auto {
@@ -364,6 +409,38 @@ mod tests {
 
         assert_eq!(jpeg_subsampling(b"\x89PNG"), None);
         assert_eq!(jpeg_subsampling(&[0xFF, 0xD8, 0xFF]), None, "截斷的檔案");
+    }
+
+    #[test]
+    fn search_levels_cover_range() {
+        assert_eq!(
+            search_levels(50, 95).unwrap(),
+            [50, 55, 60, 65, 70, 75, 80, 85, 90, 95]
+        );
+        assert_eq!(
+            search_levels(60, 72).unwrap(),
+            [60, 65, 70, 72],
+            "最高一級一定試到"
+        );
+        assert_eq!(search_levels(80, 80).unwrap(), [80]);
+        assert!(search_levels(90, 50).is_err());
+        assert!(search_levels(-1, 50).is_err());
+        assert!(search_levels(50, 101).is_err());
+    }
+
+    #[test]
+    fn strategy_json_shape() {
+        let s: AvifStrategy =
+            serde_json::from_str(r#"{"kind":"search","minQuality":50,"maxQuality":95}"#).unwrap();
+        assert_eq!(
+            s,
+            AvifStrategy::Search {
+                min_quality: 50,
+                max_quality: 95
+            }
+        );
+        let f: AvifStrategy = serde_json::from_str(r#"{"kind":"fixed"}"#).unwrap();
+        assert_eq!(f, AvifStrategy::Fixed);
     }
 
     #[test]
