@@ -6,7 +6,7 @@ import SegmentedControl from "../components/SegmentedControl.vue";
 import FolderToggle from "../components/FolderToggle.vue";
 import { useJobStore } from "../stores/job";
 import { api, type FileResult, type OutputFormat, type Status } from "../api/tauri";
-import { buildTree, flatten, folderIds, leaves } from "../utils/tree";
+import { buildTree, flatten, folderIds, leaves, type TreeNode } from "../utils/tree";
 import { formatDuration, formatName, formatSize, qualityLabel, savedPct, toCsv, trialLabel } from "../utils/format";
 
 const store = useJobStore();
@@ -62,6 +62,59 @@ const views = [
 ];
 const shown = computed(() => results.value.filter((r) => filter.value === "all" || r.status === filter.value));
 
+// 點表頭排序：升冪 → 降冪 → 回到預設（依路徑）。沒有值的列（失敗、未產出）不論方向都排最後。
+type SortKey = "path" | "format" | "orig" | "out" | "saved" | "pct" | "quality" | "trial" | "status";
+const columns: { key: SortKey; label: string; num?: boolean }[] = [
+  { key: "path", label: "圖片路徑" },
+  { key: "format", label: "格式" },
+  { key: "orig", label: "原始", num: true },
+  { key: "out", label: "輸出", num: true },
+  { key: "saved", label: "減少", num: true },
+  { key: "pct", label: "壓縮率", num: true },
+  { key: "quality", label: "畫質" },
+  { key: "trial", label: "採用參數" },
+  { key: "status", label: "狀態" },
+];
+const sortKey = ref<SortKey | null>(null);
+const sortDir = ref<"asc" | "desc">("asc");
+function sortBy(key: SortKey) {
+  if (sortKey.value !== key) [sortKey.value, sortDir.value] = [key, "asc"];
+  else if (sortDir.value === "asc") sortDir.value = "desc";
+  else sortKey.value = null;
+}
+function ariaSort(key: SortKey) {
+  return sortKey.value !== key ? "none" : sortDir.value === "asc" ? "ascending" : "descending";
+}
+const STATUS_RANK: Record<Status, number> = { ok: 0, larger: 1, failed: 2 };
+const sortValue: Record<SortKey, (r: FileResult) => string | number | null> = {
+  path: (r) => r.path,
+  format: (r) => formatName(r.format),
+  orig: (r) => r.origBytes,
+  out: (r) => r.outBytes,
+  saved: (r) => (r.outBytes === null ? null : r.origBytes - r.outBytes),
+  pct: (r) => (r.outBytes === null ? null : savedPct(r.origBytes, r.outBytes)),
+  quality: (r) => (r.psnr === null ? null : r.psnr === "inf" ? Infinity : r.psnr),
+  trial: (r) => r.trial,
+  status: (r) => STATUS_RANK[r.status],
+};
+function compare(a: FileResult, b: FileResult) {
+  const get = sortValue[sortKey.value!];
+  const x = get(a), y = get(b);
+  if (x === null || y === null) return x === y ? 0 : x === null ? 1 : -1;
+  const c = typeof x === "number" && typeof y === "number" ? x - y : String(x).localeCompare(String(y), undefined, { numeric: true });
+  return sortDir.value === "asc" ? c : -c;
+}
+// Array.sort 是穩定排序，值相同時維持預設的路徑順序
+const sorted = computed(() => (sortKey.value ? [...shown.value].sort(compare) : shown.value));
+// 依資料夾檢視時，資料夾維持名稱順序排在前面，只排每層裡的檔案
+function sortFiles(nodes: TreeNode<FileResult>[]) {
+  const dirs = nodes.filter((n) => n.children);
+  dirs.forEach((n) => sortFiles(n.children!));
+  if (!sortKey.value) return;
+  const files = nodes.filter((n) => !n.children).sort((a, b) => compare(a.item!, b.item!));
+  nodes.splice(0, nodes.length, ...dirs, ...files);
+}
+
 function fileRow(r: FileResult, name: string, indent: number) {
   const has = r.outBytes !== null;
   const p = has ? savedPct(r.origBytes, r.outBytes!) : 0;
@@ -78,7 +131,11 @@ function fileRow(r: FileResult, name: string, indent: number) {
   };
 }
 
-const tree = computed(() => buildTree(shown.value, (r) => r.path));
+const tree = computed(() => {
+  const t = buildTree(shown.value, (r) => r.path);
+  sortFiles(t);
+  return t;
+});
 const collapsed = ref(new Set<string>());
 function toggle(id: string) {
   const next = new Set(collapsed.value);
@@ -87,7 +144,7 @@ function toggle(id: string) {
 }
 
 const rows = computed(() => {
-  if (view.value === "flat") return shown.value.map((r) => fileRow(r, r.path, 0));
+  if (view.value === "flat") return sorted.value.map((r) => fileRow(r, r.path, 0));
   return flatten(tree.value, collapsed.value).map(({ node, depth, open }) => {
     if (!node.children) return fileRow(node.item!, node.name, depth * 18 + 20);
     const ls = leaves(node);
@@ -194,15 +251,11 @@ const revealTarget = computed(() => written.value[0]?.outputPath ?? run.outputRo
         <table class="t" style="min-width: 960px">
           <thead>
             <tr>
-              <th scope="col">圖片路徑</th>
-              <th scope="col">格式</th>
-              <th scope="col" class="num">原始</th>
-              <th scope="col" class="num">輸出</th>
-              <th scope="col" class="num">減少</th>
-              <th scope="col" class="num">壓縮率</th>
-              <th scope="col">畫質</th>
-              <th scope="col">採用參數</th>
-              <th scope="col">狀態</th>
+              <th v-for="c in columns" :key="c.key" scope="col" :class="{ num: c.num }" :aria-sort="ariaSort(c.key)">
+                <button type="button" class="sort" :class="{ active: sortKey === c.key }" @click="sortBy(c.key)">
+                  {{ c.label }}<span aria-hidden="true" class="arrow">{{ sortKey !== c.key ? "↕" : sortDir === "asc" ? "↑" : "↓" }}</span>
+                </button>
+              </th>
             </tr>
           </thead>
           <tbody>
@@ -273,5 +326,10 @@ const revealTarget = computed(() => written.value[0]?.outputPath ?? run.outputRo
 .mini { display: inline-block; width: 56px; height: 6px; border-radius: 3px; background: var(--track); overflow: hidden; }
 .mini > span { display: block; height: 100%; background: var(--accent-bar); }
 .smaller { margin-left: 6px; font-size: 11.5px; color: var(--ok); }
+.sort { display: inline-flex; align-items: center; gap: 4px; border: 0; background: none; padding: 0; font: inherit; color: inherit; cursor: pointer; white-space: nowrap; }
+.sort:hover, .sort.active { color: var(--text); }
+.sort .arrow { font-size: 11px; opacity: .35; }
+.sort:hover .arrow { opacity: .7; }
+.sort.active .arrow { opacity: 1; color: var(--accent-ink); }
 .err { margin-left: 8px; color: var(--danger-text); font-size: 12px; }
 </style>
