@@ -11,7 +11,7 @@ const store = useJobStore();
 const dragging = ref(false);
 let unlisten: (() => void) | undefined;
 
-// 拖放只在設定頁生效：一個資料夾 → 資料夾模式；多張圖 → 單一檔案模式
+// 拖放只在設定頁生效：一個資料夾或多張圖都當來源，處理模式不變
 onMounted(async () => {
   unlisten = await getCurrentWebview().onDragDropEvent((e) => {
     if (store.step !== "setup") return;

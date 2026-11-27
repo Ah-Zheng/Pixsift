@@ -1,7 +1,8 @@
 // 與 Rust 的 serde camelCase 型別對齊（src-tauri/src/scanner.rs、job.rs）
 import { Channel, invoke } from "@tauri-apps/api/core";
 
-export type Mode = "copy" | "inPlace" | "files";
+/** inPlace：來源是資料夾時在資料夾內轉檔，是圖片時輸出到各自原圖旁 */
+export type Mode = "copy" | "inPlace";
 export type Layout = "sideBySide" | "perFormatFolder";
 export type WhenLarger = "forceOutput" | "keepOriginal";
 export type OutputFormat = "webp" | "avif";

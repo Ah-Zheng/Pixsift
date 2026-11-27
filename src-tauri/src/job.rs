@@ -41,8 +41,8 @@ fn yes() -> bool {
 #[serde(rename_all = "camelCase")]
 pub enum Mode {
     Copy,
+    /// 來源是資料夾時在資料夾內轉檔；來源是圖片時輸出到各自原圖旁
     InPlace,
-    Files,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
@@ -327,14 +327,10 @@ fn normalized_formats(opts: &JobOptions) -> Result<Vec<Format>, String> {
     Ok(formats)
 }
 
-/// 輸出根目錄：複製模式為目標（來源是資料夾或圖片皆可）、原地模式為來源、單一檔案模式為 None（各自輸出到原圖旁）。
+/// 輸出根目錄：複製模式為目標（來源是資料夾或圖片皆可）；原地模式來源是資料夾時為來源，是圖片時為 None（各自輸出到原圖旁）。
 fn plan_output_root(opts: &JobOptions, scan: &ScanResult) -> Result<Option<PathBuf>, String> {
     match (opts.mode, scan.kind) {
-        (Mode::Files, SourceKind::Files) => Ok(None),
-        (Mode::Files, SourceKind::Folder) => Err("單一檔案模式請拖入圖片，而不是資料夾".into()),
-        (Mode::InPlace, SourceKind::Files) => {
-            Err("原地處理只適用資料夾；選擇圖片時請用複製到目標或單一檔案".into())
-        }
+        (Mode::InPlace, SourceKind::Files) => Ok(None),
         (Mode::InPlace, SourceKind::Folder) => Ok(scan.root.as_ref().map(PathBuf::from)),
         (Mode::Copy, kind) => {
             let target = opts
@@ -396,13 +392,13 @@ pub struct Preflight {
     pub formats: Vec<Format>,
     /// 會寫出的輸出檔數（轉檔張數 × 格式數）。
     pub output_count: usize,
-    /// 複製模式為目標、原地模式為來源、單一檔案模式為 None。
+    /// 複製模式為目標、原地模式為來源資料夾；原地處理圖片時為 None。
     pub output_root: Option<String>,
     /// 複製模式：目標資料夾是否已存在。
     pub target_exists: bool,
     /// 已存在、會被覆寫的檔案數（輸出檔與複製過去的原圖）。
     pub overwrite_count: usize,
-    /// 前幾個會被覆寫的檔案，相對於輸出根目錄（單一檔案模式為完整路徑）。
+    /// 前幾個會被覆寫的檔案，相對於輸出根目錄（沒有輸出根目錄時為完整路徑）。
     pub overwrite_samples: Vec<String>,
     pub clash_groups: Vec<String>,
     /// 原地模式勾了刪除原圖時，可能被刪的原圖數。
@@ -501,7 +497,7 @@ fn output_path(opts: &JobOptions, root: Option<&Path>, e: &Entry, format: Format
             };
             base.join(rel)
         }
-        // 單一檔案模式的相對路徑可能帶資料夾（不同資料夾的同名圖），輸出只取檔名放在原圖旁
+        // 原地處理圖片來源時，相對路徑可能帶資料夾（不同資料夾的同名圖），輸出只取檔名放在原圖旁
         None => e
             .abs_path
             .with_file_name(rel.rsplit('/').next().unwrap_or(&rel)),
@@ -978,11 +974,13 @@ mod tests {
     }
 
     #[test]
-    fn files_mode_outputs_next_to_each_original() {
+    fn in_place_with_files_outputs_next_to_each_original() {
         let root = tmpdir("files-dup");
         write_png(&root.join("a/logo.png"), 8, 8);
         write_png(&root.join("b/logo.png"), 8, 6);
-        let mut o = opts(&root.join("a/logo.png"), None, Mode::Files);
+        let mut o = opts(&root.join("a/logo.png"), None, Mode::InPlace);
+        // 圖片來源不支援分格式資料夾：仍輸出到原圖旁
+        o.output_layout = Layout::PerFormatFolder;
         o.sources
             .push(root.join("b/logo.png").to_string_lossy().into());
         let res = results(&collect(&o, &AtomicBool::new(false)));
@@ -1026,13 +1024,26 @@ mod tests {
     }
 
     #[test]
-    fn copy_mode_with_files_needs_target_and_in_place_is_refused() {
+    fn copy_mode_with_files_needs_target() {
         let root = tmpdir("files-copy-err");
         write_png(&root.join("x.png"), 8, 8);
         let o = opts(&root.join("x.png"), None, Mode::Copy);
         assert_eq!(preflight(&o).unwrap_err(), "請選擇目標資料夾");
-        let o = opts(&root.join("x.png"), None, Mode::InPlace);
-        assert!(preflight(&o).is_err());
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn in_place_with_files_can_delete_original() {
+        let root = tmpdir("files-delete");
+        write_png(&root.join("x.png"), 8, 8);
+        let mut o = opts(&root.join("x.png"), None, Mode::InPlace);
+        o.delete_original = true;
+        let pf = preflight(&o).unwrap();
+        assert_eq!(pf.delete_count, 1);
+        assert_eq!(pf.output_root, None);
+        let res = results(&collect(&o, &AtomicBool::new(false)));
+        assert!(res.iter().all(|r| r.written && r.error.is_none()));
+        assert!(root.join("x.webp").exists() && !root.join("x.png").exists());
         std::fs::remove_dir_all(root).unwrap();
     }
 

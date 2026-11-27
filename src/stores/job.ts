@@ -74,10 +74,6 @@ export const useJobStore = defineStore("job", () => {
       if (seq !== scanSeq) return;
       sources.value = paths;
       scan.value = result;
-      if (result.kind === "files") {
-        // 選圖片時保留「複製到目標」（輸出寫進目標資料夾）；原地處理只適用資料夾
-        if (mode.value === "inPlace") mode.value = "files";
-      } else if (mode.value === "files") mode.value = "copy";
       // 只在目標空白或仍是上次自動帶入的值時改成新來源的建議值；使用者自己選或輸入的目標一律保留。
       // 選圖片沒有建議值，前一個資料夾帶入的目標要清掉，免得輸出到舊來源旁
       const userSet = target.value.trim() !== "" && target.value !== autoTarget;
@@ -96,11 +92,10 @@ export const useJobStore = defineStore("job", () => {
     scanError.value = null;
     sources.value = [];
     scan.value = null;
-    if (mode.value === "files") mode.value = "copy";
     if (target.value === autoTarget) target.value = autoTarget = "";
   }
 
-  /** 單一檔案模式：從清單移除一張圖並重新掃描（撞名要重算）；移光就清除來源 */
+  /** 來源是圖片時：從清單移除一張圖並重新掃描（撞名要重算）；移光就清除來源 */
   async function removeFile(absPath: string) {
     if (scan.value?.kind !== "files" || scanning.value) return;
     // 用掃描結果而非 sources：sources 可能含被略過的非 PNG／JPG，只剩它們時重掃會報錯

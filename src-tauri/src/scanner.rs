@@ -29,9 +29,9 @@ pub enum SourceKind {
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Entry {
-    /// 相對路徑（`/` 分隔）。單一檔案模式為檔名。
+    /// 相對路徑（`/` 分隔）。來源是圖片時相對於共同上層資料夾。
     pub rel_path: String,
-    /// 絕對路徑：單一檔案模式時，前端用它從來源清單移除單張圖。
+    /// 絕對路徑：來源是圖片時，前端用它從來源清單移除單張圖。
     pub abs_path: PathBuf,
     /// 小寫副檔名。
     pub ext: String,
@@ -50,7 +50,7 @@ pub struct Entry {
 #[serde(rename_all = "camelCase")]
 pub struct ScanResult {
     pub kind: SourceKind,
-    /// 資料夾模式為來源資料夾；單一檔案模式為 None。
+    /// 來源是資料夾時為該資料夾；來源是圖片時為 None。
     pub root: Option<String>,
     pub entries: Vec<Entry>,
     pub total: usize,
@@ -185,7 +185,7 @@ const OUTPUT_EXTS: &[&str] = &["webp", "avif"];
 /// 第一個用 `name`，其餘改用 `name.原副檔名`（之後再加輸出副檔名）。
 /// 原圖旁已有的同名 .webp／.avif 不算撞名：那是這張圖之前的輸出，記在 `existing_outputs`。
 fn finish(kind: SourceKind, root: Option<String>, mut entries: Vec<Entry>) -> ScanResult {
-    // key：(輸出所在資料夾, 去副檔名後的檔名)；單一檔案模式以實際父資料夾區分。
+    // key：(輸出所在資料夾, 去副檔名後的檔名)；來源是圖片時以實際父資料夾區分。
     let key_of = |e: &Entry| -> (String, String) {
         let dir = match kind {
             SourceKind::Folder => e

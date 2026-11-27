@@ -26,7 +26,7 @@ const destLabel = computed(() => {
   const res = r.value;
   if (!res) return "";
   if (!res.outputRoot) return "各圖片所在的資料夾";
-  return shortPath(res.outputRoot) + (store.layout === "perFormatFolder" && store.mode !== "files" ? `（${res.formats.map((f) => f + "/").join("、")}）` : "");
+  return shortPath(res.outputRoot) + (store.layout === "perFormatFolder" ? `（${res.formats.map((f) => f + "/").join("、")}）` : "");
 });
 const moreOverwrite = computed(() => (r.value ? r.value.overwriteCount - r.value.overwriteSamples.length : 0));
 const canStart = computed(() => !!r.value && (r.value.deleteCount === 0 || ackDelete.value));

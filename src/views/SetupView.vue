@@ -17,15 +17,19 @@ const { scan, mode, target, webp, avif, layout, deleteOriginal, concurrency, whe
 const isFiles = computed(() => scan.value?.kind === "files");
 const modeOptions = computed(() => [
   { value: "copy" as Mode, label: "複製到目標" },
-  { value: "inPlace" as Mode, label: "原地處理", disabled: isFiles.value },
-  { value: "files" as Mode, label: "單一檔案", disabled: !!scan.value && !isFiles.value },
+  { value: "inPlace" as Mode, label: "原地處理" },
 ]);
+/** 原地處理圖片：輸出一律在各自原圖旁，不支援分格式資料夾 */
+const inPlaceFiles = computed(() => isFiles.value && mode.value === "inPlace");
+const layoutModel = computed({
+  get: () => (inPlaceFiles.value ? "sideBySide" : layout.value),
+  set: (v) => (layout.value = v),
+});
 const modeDesc = computed(
   () =>
     ({
       copy: isFiles.value ? "轉出的檔寫進目標資料夾，原始圖不會變動" : "保留目錄結構，原始資料夾不動",
-      inPlace: "直接在來源資料夾轉檔",
-      files: "輸出到圖片所在資料夾，原始圖不會變動",
+      inPlace: isFiles.value ? "輸出到各圖片所在的資料夾" : "直接在來源資料夾轉檔",
     })[mode.value],
 );
 
@@ -126,7 +130,7 @@ const trialOrder = "無損(PNG) → q90 → q95 → q100 → q85 → q80 → 近
       <button type="button" class="btn" :disabled="store.scanning" @click="pickFolder">{{ scan ? "更換…" : "選擇資料夾…" }}</button>
       <button type="button" class="btn" :disabled="store.scanning" @click="pickImages">選擇圖片…</button>
       <button v-if="scan" type="button" class="btn" @click="store.clearSources()">清除</button>
-      <span class="hint">把資料夾或圖片拖進視窗也可以；拖入圖片會切換為「單一檔案」模式</span>
+      <span class="hint">把資料夾或圖片拖進視窗也可以</span>
     </div>
 
     <main class="main">
@@ -199,7 +203,7 @@ const trialOrder = "無損(PNG) → q90 → q95 → q100 → q85 → q80 → 近
             </div>
 
             <div v-if="mode === 'inPlace'" role="alert" class="banner danger inplace">
-              <strong>原地模式會直接在來源資料夾產生檔案</strong>
+              <strong>{{ isFiles ? "原地模式會直接在圖片旁產生檔案" : "原地模式會直接在來源資料夾產生檔案" }}</strong>
               <label class="check">
                 <input v-model="deleteOriginal" type="checkbox" />
                 轉檔成功後刪除原始圖（無法復原）
@@ -226,15 +230,15 @@ const trialOrder = "無損(PNG) → q90 → q95 → q100 → q85 → q80 → 近
             <p v-if="store.noFormat" role="alert" style="font-size: 12px; color: var(--danger)">請至少開啟一種輸出格式</p>
           </section>
 
-          <section v-if="mode !== 'files'" class="group sep" style="gap: 6px">
+          <section class="group sep" style="gap: 6px">
             <h2 class="section-title" style="margin-bottom: 2px">輸出結構</h2>
-            <p class="desc" style="margin-bottom: 2px">{{ mode === "copy" ? "目標資料夾內的檔案排列方式" : "來源資料夾內的檔案排列方式" }}</p>
+            <p class="desc" style="margin-bottom: 2px">{{ inPlaceFiles ? "原地處理圖片時一律輸出到原圖旁" : mode === "copy" ? "目標資料夾內的檔案排列方式" : "來源資料夾內的檔案排列方式" }}</p>
             <label class="radio">
-              <input v-model="layout" type="radio" name="layout" value="sideBySide" />
+              <input v-model="layoutModel" type="radio" name="layout" value="sideBySide" :disabled="inPlaceFiles" />
               <span class="radio-text"><span>與原圖同層</span><span class="mono" style="color: var(--text-2)">{{ layoutRoot }}img/a.webp</span></span>
             </label>
             <label class="radio">
-              <input v-model="layout" type="radio" name="layout" value="perFormatFolder" />
+              <input v-model="layoutModel" type="radio" name="layout" value="perFormatFolder" :disabled="inPlaceFiles" />
               <span class="radio-text"><span>依格式分資料夾</span><span class="mono" style="color: var(--text-2)">{{ layoutRoot }}webp/img/a.webp</span></span>
             </label>
           </section>

@@ -24,7 +24,7 @@ pub fn cpu_count() -> usize {
         .unwrap_or(4)
 }
 
-/// 掃描一個資料夾，或多張圖片（單一檔案模式）。
+/// 掃描一個資料夾，或多張圖片。
 #[tauri::command]
 pub async fn scan_sources(paths: Vec<String>) -> Result<ScanResult, String> {
     let paths: Vec<PathBuf> = paths.into_iter().map(PathBuf::from).collect();
