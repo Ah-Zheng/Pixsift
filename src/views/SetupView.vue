@@ -4,6 +4,7 @@ import { open } from "@tauri-apps/plugin-dialog";
 import { storeToRefs } from "pinia";
 import SegmentedControl from "../components/SegmentedControl.vue";
 import FolderToggle from "../components/FolderToggle.vue";
+import PreflightDialog from "../components/PreflightDialog.vue";
 import { useJobStore } from "../stores/job";
 import type { Mode, ScanEntry } from "../api/tauri";
 import { buildTree, flatten, folderIds, leaves } from "../utils/tree";
@@ -235,7 +236,7 @@ const trialOrder = "無損(PNG) → q90 → q95 → q100 → q85 → q80 → 近
         </div>
 
         <div class="start">
-          <button type="button" class="btn primary start-btn" :disabled="!!store.startBlocker" :title="store.startBlocker ?? undefined" @click="store.start()">
+          <button type="button" class="btn primary start-btn" :disabled="!!store.startBlocker" :title="store.startBlocker ?? undefined" @click="store.requestStart()">
             開始轉檔<template v-if="!store.noFormat">（{{ store.formatLabel }}）</template>
           </button>
           <p v-if="store.startBlocker && scan && !store.noFormat" class="desc" style="text-align: center; margin-top: 6px">{{ store.startBlocker }}</p>
@@ -252,6 +253,8 @@ const trialOrder = "無損(PNG) → q90 → q95 → q100 → q85 → q80 → 近
       </template>
       <span v-else style="color: var(--text-2)">尚未選擇來源</span>
     </footer>
+
+    <PreflightDialog />
   </div>
 </template>
 

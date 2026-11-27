@@ -1,6 +1,6 @@
 import { defineStore } from "pinia";
 import { computed, reactive, ref } from "vue";
-import { api, type FileResult, type JobOptions, type Layout, type Mode, type OutputFormat, type ProgressEvent, type ScanResult, type WhenLarger } from "../api/tauri";
+import { api, type FileResult, type JobOptions, type Layout, type Mode, type OutputFormat, type Preflight, type ProgressEvent, type ScanResult, type WhenLarger } from "../api/tauri";
 
 export type Step = "setup" | "progress" | "report";
 
@@ -113,10 +113,12 @@ export const useJobStore = defineStore("job", () => {
     }
   }
 
-  async function start() {
-    if (startBlocker.value) return;
-    Object.assign(run, emptyRun(), { startedAt: Date.now() });
-    const options: JobOptions = {
+  // ---- 預檢 ----
+  /** 預檢對話框：opened 時顯示；result 與 error 擇一 */
+  const preflight = reactive({ opened: false, checking: false, result: null as Preflight | null, error: null as string | null });
+
+  function jobOptions(): JobOptions {
+    return {
       sources: sources.value,
       target: mode.value === "copy" ? target.value.trim() : null,
       mode: mode.value,
@@ -126,6 +128,30 @@ export const useJobStore = defineStore("job", () => {
       whenLarger: whenLarger.value,
       outputFormats: formats.value,
     };
+  }
+
+  /** 按「開始轉檔」：先預檢，在對話框確認後才真的開始。 */
+  async function requestStart() {
+    if (startBlocker.value || preflight.checking) return;
+    Object.assign(preflight, { opened: true, checking: true, result: null, error: null });
+    try {
+      preflight.result = await api.preflight(jobOptions());
+    } catch (e) {
+      preflight.error = String(e);
+    } finally {
+      preflight.checking = false;
+    }
+  }
+
+  function closePreflight() {
+    Object.assign(preflight, { opened: false, checking: false, result: null, error: null });
+  }
+
+  async function start() {
+    if (startBlocker.value) return;
+    closePreflight();
+    Object.assign(run, emptyRun(), { startedAt: Date.now() });
+    const options = jobOptions();
     step.value = "progress";
     try {
       run.id = await api.startJob(options, onEvent);
@@ -149,7 +175,7 @@ export const useJobStore = defineStore("job", () => {
 
   return {
     step, sources, scan, scanning, scanError, mode, target, webp, avif, layout, deleteOriginal, concurrency, whenLarger,
-    formats, noFormat, formatLabel, startBlocker, run,
-    setSources, start, cancel, restart,
+    formats, noFormat, formatLabel, startBlocker, run, preflight,
+    setSources, requestStart, closePreflight, start, cancel, restart,
   };
 });

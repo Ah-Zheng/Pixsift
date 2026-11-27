@@ -38,6 +38,22 @@ export interface JobOptions {
   outputFormats: OutputFormat[];
 }
 
+/** 開始前的預檢摘要（src-tauri/src/job.rs 的 Preflight） */
+export interface Preflight {
+  convertCount: number;
+  convertBytes: number;
+  copyCount: number;
+  copyBytes: number;
+  formats: OutputFormat[];
+  outputCount: number;
+  outputRoot: string | null;
+  targetExists: boolean;
+  overwriteCount: number;
+  overwriteSamples: string[];
+  clashGroups: string[];
+  deleteCount: number;
+}
+
 export type Psnr = number | "inf";
 export type Status = "ok" | "larger" | "failed";
 
@@ -67,6 +83,7 @@ export type ProgressEvent =
 export const api = {
   cpuCount: () => invoke<number>("cpu_count"),
   scanSources: (paths: string[]) => invoke<ScanResult>("scan_sources", { paths }),
+  preflight: (options: JobOptions) => invoke<Preflight>("preflight", { options }),
   startJob(options: JobOptions, onEvent: (e: ProgressEvent) => void) {
     const channel = new Channel<ProgressEvent>();
     channel.onmessage = onEvent;

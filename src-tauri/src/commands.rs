@@ -8,7 +8,7 @@ use std::sync::{Arc, Mutex};
 use tauri::State;
 use tauri::ipc::Channel;
 
-use crate::job::{self, JobOptions, ProgressEvent};
+use crate::job::{self, JobOptions, Preflight, ProgressEvent};
 use crate::scanner::{self, ScanResult};
 
 #[derive(Default)]
@@ -29,6 +29,14 @@ pub fn cpu_count() -> usize {
 pub async fn scan_sources(paths: Vec<String>) -> Result<ScanResult, String> {
     let paths: Vec<PathBuf> = paths.into_iter().map(PathBuf::from).collect();
     tauri::async_runtime::spawn_blocking(move || scanner::scan(&paths))
+        .await
+        .map_err(|e| e.to_string())?
+}
+
+/// 開始前的預檢：算出會轉幾張、寫出幾個檔、哪些既有檔案會被覆寫，不寫入任何東西。
+#[tauri::command]
+pub async fn preflight(options: JobOptions) -> Result<Preflight, String> {
+    tauri::async_runtime::spawn_blocking(move || job::preflight(&options))
         .await
         .map_err(|e| e.to_string())?
 }

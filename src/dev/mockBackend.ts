@@ -71,6 +71,21 @@ export function installMockBackend() {
     switch (cmd) {
       case "cpu_count": return 8;
       case "scan_sources": return scan;
+      case "preflight": {
+        const o = a.options;
+        const conv = entries.filter((e) => e.action === "convert");
+        const copy = o.mode === "copy";
+        return {
+          convertCount: conv.length, convertBytes: conv.reduce((s, e) => s + e.size, 0),
+          copyCount: copy ? entries.length : 0, copyBytes: copy ? scan.bytes : 0,
+          formats: o.outputFormats, outputCount: conv.length * o.outputFormats.length,
+          outputRoot: copy ? o.target : scan.root,
+          // 假設目標已有上次的輸出
+          targetExists: copy, overwriteCount: copy ? 3 : 0,
+          overwriteSamples: copy ? ["hero/banner-home.webp", "icons/search.webp", "products/shoe-red-01.webp"] : [],
+          clashGroups: scan.clashGroups, deleteCount: o.mode === "inPlace" && o.deleteOriginal ? conv.length : 0,
+        };
+      }
       case "start_job": fakeJob(a.options.outputFormats, (e) => a.onEvent.onmessage(e)); return 1;
       case "cancel_job": canceled = true; return null;
       case "plugin:path|resolve_directory": return "/Users/demo";

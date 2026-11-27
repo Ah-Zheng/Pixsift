@@ -155,15 +155,15 @@ fn run_inner(
     cancel: &AtomicBool,
     emit: &(dyn Fn(ProgressEvent) + Sync),
 ) -> Result<(), String> {
-    let mut formats = opts.output_formats.clone();
-    formats.sort();
-    formats.dedup();
-    if formats.is_empty() {
-        return Err("請至少選擇一種輸出格式".into());
-    }
+    let formats = normalized_formats(opts)?;
     let sources: Vec<PathBuf> = opts.sources.iter().map(PathBuf::from).collect();
     let scan = scanner::scan(&sources)?;
     let out_root = plan_output_root(opts, &scan)?;
+    if let Some(root) = &out_root
+        && opts.mode == Mode::Copy
+    {
+        std::fs::create_dir_all(root).map_err(|e| format!("無法建立目標資料夾：{e}"))?;
+    }
 
     let converts: Vec<&Entry> = scan
         .entries
@@ -237,6 +237,16 @@ fn run_inner(
     Ok(())
 }
 
+fn normalized_formats(opts: &JobOptions) -> Result<Vec<Format>, String> {
+    let mut formats = opts.output_formats.clone();
+    formats.sort();
+    formats.dedup();
+    if formats.is_empty() {
+        return Err("請至少選擇一種輸出格式".into());
+    }
+    Ok(formats)
+}
+
 /// 輸出根目錄：複製模式為目標、原地模式為來源、單一檔案模式為 None（各自輸出到原圖旁）。
 fn plan_output_root(opts: &JobOptions, scan: &ScanResult) -> Result<Option<PathBuf>, String> {
     match (opts.mode, scan.kind) {
@@ -252,8 +262,8 @@ fn plan_output_root(opts: &JobOptions, scan: &ScanResult) -> Result<Option<PathB
                 .filter(|t| !t.trim().is_empty())
                 .ok_or("請選擇目標資料夾")?;
             let target = PathBuf::from(target);
-            std::fs::create_dir_all(&target).map_err(|e| format!("無法建立目標資料夾：{e}"))?;
-            let (s, t) = (canon(&src), canon(&target));
+            // 不在這裡建立目標資料夾：預檢也走這段，不能有副作用
+            let (s, t) = (canon(&src), canon_lenient(&target));
             if s == t {
                 return Err("目標與來源相同，請改用原地處理".into());
             }
@@ -267,6 +277,115 @@ fn plan_output_root(opts: &JobOptions, scan: &ScanResult) -> Result<Option<PathB
 
 fn canon(p: &Path) -> PathBuf {
     p.canonicalize().unwrap_or_else(|_| p.to_path_buf())
+}
+
+/// 路徑還不存在時，取最近一層存在的上層做 canonicalize，再接回其餘部分
+/// （macOS 的 /var 與 /private/var 這類連結才比得出來）。
+fn canon_lenient(p: &Path) -> PathBuf {
+    let mut rest = Vec::new();
+    let mut cur = p;
+    loop {
+        if let Ok(c) = cur.canonicalize() {
+            return rest.iter().rev().fold(c, |acc, part| acc.join(part));
+        }
+        match (cur.file_name(), cur.parent()) {
+            (Some(name), Some(parent)) => {
+                rest.push(name.to_os_string());
+                cur = parent;
+            }
+            _ => return p.to_path_buf(),
+        }
+    }
+}
+
+/// 預檢結果：開始前給使用者確認的摘要，不寫入任何檔案。
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Preflight {
+    pub convert_count: usize,
+    pub convert_bytes: u64,
+    /// 複製模式才有：要複製到目標的檔案（含會轉檔的原圖）。
+    pub copy_count: usize,
+    pub copy_bytes: u64,
+    pub formats: Vec<Format>,
+    /// 會寫出的輸出檔數（轉檔張數 × 格式數）。
+    pub output_count: usize,
+    /// 複製模式為目標、原地模式為來源、單一檔案模式為 None。
+    pub output_root: Option<String>,
+    /// 複製模式：目標資料夾是否已存在。
+    pub target_exists: bool,
+    /// 已存在、會被覆寫的檔案數（輸出檔與複製過去的原圖）。
+    pub overwrite_count: usize,
+    /// 前幾個會被覆寫的檔案，相對於輸出根目錄（單一檔案模式為完整路徑）。
+    pub overwrite_samples: Vec<String>,
+    pub clash_groups: Vec<String>,
+    /// 原地模式勾了刪除原圖時，可能被刪的原圖數。
+    pub delete_count: usize,
+}
+
+const OVERWRITE_SAMPLES: usize = 5;
+
+/// 與 `run` 用同一套規則算出輸出路徑，檢查設定是否可執行、哪些檔案會被覆寫。
+pub fn preflight(opts: &JobOptions) -> Result<Preflight, String> {
+    let formats = normalized_formats(opts)?;
+    let sources: Vec<PathBuf> = opts.sources.iter().map(PathBuf::from).collect();
+    let scan = scanner::scan(&sources)?;
+    let out_root = plan_output_root(opts, &scan)?;
+    let converts: Vec<&Entry> = scan
+        .entries
+        .iter()
+        .filter(|e| e.action == Action::Convert)
+        .collect();
+    if converts.is_empty() {
+        return Err("沒有可轉檔的圖片".into());
+    }
+
+    let mut targets: Vec<PathBuf> = Vec::new();
+    let (mut copy_count, mut copy_bytes) = (0, 0);
+    if let (Some(root), Mode::Copy) = (&out_root, opts.mode) {
+        for e in &scan.entries {
+            targets.push(root.join(&e.rel_path));
+            copy_count += 1;
+            copy_bytes += e.size;
+        }
+    }
+    for e in &converts {
+        for &f in &formats {
+            targets.push(output_path(opts, &scan, out_root.as_deref(), e, f));
+        }
+    }
+    let existing: Vec<&PathBuf> = targets.iter().filter(|p| p.exists()).collect();
+    let show = |p: &Path| match &out_root {
+        Some(root) => p
+            .strip_prefix(root)
+            .unwrap_or(p)
+            .to_string_lossy()
+            .into_owned(),
+        None => p.to_string_lossy().into_owned(),
+    };
+
+    Ok(Preflight {
+        convert_count: converts.len(),
+        convert_bytes: converts.iter().map(|e| e.size).sum(),
+        copy_count,
+        copy_bytes,
+        output_count: converts.len() * formats.len(),
+        target_exists: opts.mode == Mode::Copy && out_root.as_ref().is_some_and(|r| r.exists()),
+        overwrite_count: existing.len(),
+        overwrite_samples: existing
+            .iter()
+            .take(OVERWRITE_SAMPLES)
+            .map(|p| show(p))
+            .collect(),
+        clash_groups: scan.clash_groups.clone(),
+        delete_count: if opts.mode == Mode::InPlace && opts.delete_original {
+            converts.len()
+        } else {
+            0
+        },
+        formats,
+        output_root: out_root.map(|p| p.to_string_lossy().into_owned()),
+    })
 }
 
 fn output_path(
@@ -769,6 +888,67 @@ mod tests {
             ev.last(),
             Some(ProgressEvent::JobDone { error: Some(_), .. })
         ));
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn rejected_target_is_not_created() {
+        let root = tmpdir("nested-nocreate");
+        write_png(&root.join("x.png"), 4, 4);
+        let o = opts(&root, Some(&root.join("out")), Mode::Copy);
+        assert!(preflight(&o).is_err());
+        collect(&o, &AtomicBool::new(false));
+        assert!(!root.join("out").exists());
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn preflight_counts_without_writing() {
+        let root = tmpdir("pre-count");
+        let (src, dst) = (root.join("src"), root.join("dst"));
+        write_png(&src.join("a.png"), 8, 8);
+        write_png(&src.join("sub/b.png"), 8, 8);
+        std::fs::write(src.join("logo.svg"), b"<svg/>").unwrap();
+        let mut o = opts(&src, Some(&dst), Mode::Copy);
+        o.output_formats = vec![Format::Avif, Format::Webp, Format::Webp];
+        let p = preflight(&o).unwrap();
+        assert_eq!((p.convert_count, p.copy_count, p.output_count), (2, 3, 4));
+        assert_eq!(p.formats, vec![Format::Webp, Format::Avif]);
+        assert!(!p.target_exists && p.overwrite_count == 0 && p.delete_count == 0);
+        assert!(!dst.exists(), "預檢不能建立目標資料夾");
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn preflight_lists_files_that_would_be_overwritten() {
+        let root = tmpdir("pre-overwrite");
+        let (src, dst) = (root.join("src"), root.join("dst"));
+        write_png(&src.join("sub/a.png"), 8, 8);
+        let o = opts(&src, Some(&dst), Mode::Copy);
+        collect(&o, &AtomicBool::new(false));
+        let p = preflight(&o).unwrap();
+        assert!(p.target_exists);
+        // 複製過去的原圖與上次的輸出都在
+        assert_eq!(p.overwrite_count, 2);
+        assert!(
+            p.overwrite_samples.contains(&"sub/a.webp".to_string()),
+            "{p:?}"
+        );
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn preflight_counts_originals_to_delete() {
+        let root = tmpdir("pre-delete");
+        write_png(&root.join("a.png"), 8, 8);
+        write_png(&root.join("b.png"), 8, 8);
+        let mut o = opts(&root, None, Mode::InPlace);
+        assert_eq!(preflight(&o).unwrap().delete_count, 0);
+        o.delete_original = true;
+        let p = preflight(&o).unwrap();
+        assert_eq!(p.delete_count, 2);
+        assert_eq!(p.copy_count, 0);
+        assert!(root.join("a.png").exists());
         std::fs::remove_dir_all(root).unwrap();
     }
 }

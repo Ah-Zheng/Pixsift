@@ -5,17 +5,17 @@
 
 ---
 
-## 目前進度（交接用，2026-11-27 10:13）
+## 目前進度（交接用，2026-11-27 10:36）
 
 > [!TIP] 換裝置接續時先讀這段
 > 跟 AI 說「接續 cpwebp 桌面應用」，AI 會先讀這份文件再往下談。本文件原本放在 Obsidian Vault，2026-11-27 起改在專案內維護（`docs/architecture.md`）。
 
-- **階段**：M0、M1、M1.5（AVIF 固定參數）、M2、M3 完成，WebP 與 AVIF 都能實際轉檔。AVIF 的「品質搜尋」尚未實作，進階設定的選單先停用。
+- **階段**：M0、M1、M1.5（AVIF 固定參數）、M2、M3、M4 完成，WebP 與 AVIF 都能實際轉檔。M4 補上「開始前確認」預檢對話框（覆寫、撞名、原地刪原圖要再勾確認）。AVIF 的「品質搜尋」尚未實作，進階設定的選單先停用。
 - **程式碼**：本專案（git，初次 commit `29cc01c`，分支 master；套件管理改用 pnpm，`cb231c1`）。開發指令、模組對照見 `README.md`。
-- **驗證狀態**：Rust 測試 38 項全過、clippy 0 警告、前端型別檢查與建置通過；WebP＋AVIF 的三個畫面用瀏覽器假後端（`src/dev/mockBackend.ts`）點過一輪，主控台無錯誤。**真 App 視窗內的點擊流程尚未實測**（終端機沒有螢幕錄製權限，無法截圖），拖放、資料夾對話框、在 Finder 顯示、匯出 CSV 需要人工試一次。
+- **驗證狀態**：Rust 測試 42 項全過、clippy 0 警告、前端型別檢查與建置通過；WebP＋AVIF 的三個畫面與預檢對話框用瀏覽器假後端（`src/dev/mockBackend.ts`）點過一輪，主控台無錯誤。**真 App 視窗內的點擊流程尚未實測**（終端機沒有螢幕錄製權限，無法截圖），拖放、資料夾對話框、預檢對話框（原生 `<dialog>`，WKWebView 上未試）、在 Finder 顯示、匯出 CSV 需要人工試一次。
 - **下一步**：
-    1. 用 `pnpm tauri dev` 實際跑一批圖（含勾 AVIF），回報畫面或行為問題。
-    2. AVIF 品質搜尋（選用功能），或進 M4（預檢、安全與體驗）。
+    1. 用 `pnpm tauri dev` 實際跑一批圖（含勾 AVIF、原地＋刪原圖、目標已有舊輸出），回報畫面或行為問題。
+    2. AVIF 品質搜尋（選用功能），或進 M5（`tauri build` 打包 .dmg）。
 - **之前的階段**：規劃與 UI 原型（2026-11-26）。
 - **已定案**：
     - 技術：Tauri 2 + Vue 3 + TS + Pinia；轉檔邏輯全在 Rust，直接呼叫 libwebp／libavif，不用 cwebp sidecar。
@@ -23,7 +23,7 @@
     - 輸出位置：預設與原圖同層，可選依格式分資料夾。
     - 支援三種模式：複製到目標資料夾、原地處理、單一檔案。
     - WebP 沿用 `cpwebp.sh` 試轉挑選；AVIF 沿用 `convert_to_webp.sh` 固定參數（PNG q80 s3 yuv444、JPG q75 s4）。
-- **UI 原型**（含深色模式；App 的色彩 token 與原型同名，原型改色時可直接對照）：[設計畫布](https://claude.ai/artifact/ARSSx768jptCXx5vj9pcC3)（設定、轉檔中、報告三個畫面，可點擊；只有自己的帳號看得到）。數字是範例資料。
+- **UI 原型**（含深色模式；App 的色彩 token 與原型同名，原型改色時可直接對照）：[設計畫布](https://claude.ai/artifact/ARSSx768jptCXx5vj9pcC3)（設定、轉檔中、報告三個畫面，另有 WebP + AVIF 雙格式的轉檔中與報告，以及 1b／1c 開始前確認對話框；可點擊，只有自己的帳號看得到）。數字是範例資料。
 - **參考腳本只在原本那台 Mac**：`~/Desktop/cmd/cpwebp.sh`、`~/Desktop/cmd/convert_to_webp.sh`。需要的邏輯已整理在本文件的「現有腳本功能盤點」與「AVIF 參數」，別台裝置沒有腳本也能接續。
 
 ---
@@ -77,6 +77,8 @@
 - **AVIF 執行緒**：每張圖用 `核心數 ÷ 同時處理張數`（至少 1）。
 - **原地刪原圖**：選兩種格式時，要兩種都真的寫出才刪原圖。
 - **分格式資料夾名稱**：用 `webp/`、`avif/`，不是 `convert_to_webp.sh` 的 `webp_images/`、`avif_images/`。
+- **預檢**：沒有獨立的預檢頁，改成按「開始轉檔」後跳出「開始前確認」對話框（後端 `preflight` command，與實際執行共用掃描與輸出路徑規則，不寫任何檔案）。內容：轉檔張數與大小、輸出檔數、複製數、輸出位置、會被覆寫的既有檔案（列前 5 個）、撞名組。目標已有同名檔時按鈕改成「覆寫並開始」；原地模式勾了刪除原圖時，要再勾「我了解」才能按「轉檔並刪除原圖」。
+- **目標資料夾的建立時機**：原本檢查「目標在來源裡面」前就先建立目標資料夾，被擋下時會留下空資料夾；改成先用最近一層存在的上層 canonicalize 比對，通過才建立。
 - **報告**：兩種格式時，總計分格式各算一次（同一張原圖不重複加總），表格標出同一張圖較小的那份，依資料夾檢視的資料夾列改在備註列出各格式壓縮率。
 
 ---
@@ -275,6 +277,7 @@ interface AvifParams { quality: number; speed: number; yuv: '444' | '422' | '420
 
 // commands
 scanFolder(source: string, exts: string[]): Promise<{ total: number; convertible: number; bytes: number }>
+preflight(options: JobOptions): Promise<Preflight>   // 實作：開始前確認，算出覆寫、撞名、刪原圖數，不寫檔
 startJob(options: JobOptions, onEvent: Channel<ProgressEvent>): Promise<JobId>
 cancelJob(id: JobId): Promise<void>
 exportReport(id: JobId, path: string): Promise<void>   // CSV
@@ -357,7 +360,7 @@ cpwebp-desktop/
 | M1.5 AVIF | 實測 libavif 與 ravif、擇一接上；`encoders/avif.rs` 先做固定參數，再做選用的品質搜尋 | 同一批圖分別用 `convert_to_webp.sh` 與桌面版產出 AVIF，比對體積與 PSNR；附耗時 |
 | M2 工作流程 | 掃描、複製、工作池、取消、暫存與原子寫入 | 已知問題 1、2 有測試且通過；取消後無殘留暫存檔 |
 | M3 UI | 三個頁面、進度事件、報告表格 | 能完整跑完一批圖並看到報告 |
-| M4 安全與體驗 | 原地模式確認、預檢、撞名提示、匯出 CSV | 已知問題 3、4 修掉 |
+| M4 安全與體驗 | 原地模式確認、預檢、撞名提示、匯出 CSV | 已知問題 3、4 修掉（2026-11-27 完成：3 由預設不刪＋刪除需二次確認處理，4 由報告的失敗狀態處理） |
 | M5 打包 | `tauri build` 產出 .dmg，簽章視需要 | 在另一台沒裝 webp、libavif 的 Mac 上能跑 |
 
 ---
@@ -400,6 +403,8 @@ cpwebp-desktop/
 - 2026-11-27 09:39 [Claude Code] 原型新增深色模式，App 跟進：CSS 變數改用原型的 token 名稱與色值（淺色一併改成新的藍色系），標題列右側加淺色／深色切換，選擇存在 localStorage，沒選過時跟隨系統（原型畫布預設是 light，App 改成跟隨系統）。已在瀏覽器假後端檢查深淺兩色三個畫面，主控台無錯誤。
 - 2026-11-27 [Claude Code] 套件管理改用 pnpm（`cb231c1`）。本文件從 Obsidian Vault 搬進專案 `docs/architecture.md`，之後只在專案內更新。
 - 2026-11-27 10:13 [Claude Code] 完成 M1.5 固定參數：`libavif-sys`（aom）接上，PNG 與 avifenc 逐 byte 相同、JPG 差約 1%，見「M1.5 實測結果」。工作流程支援同時輸出 WebP 與 AVIF，設定頁 AVIF 開關啟用，進度與報告頁分格式顯示。品質搜尋未做。
+- 2026-11-27 10:26 [Claude Code] 原型補上雙格式畫面（2b 轉檔中、3b 報告），與 App 的分格式總計、「較小」標記、資料夾列備註一致；設定頁兩種格式都開時「開始轉檔」連到雙格式畫面。
+- 2026-11-27 10:36 [Claude Code] 完成 M4：後端 `preflight` 與「開始前確認」對話框（覆寫清單、撞名、原地刪原圖需再勾確認），順手修掉「目標在來源裡面被擋下時仍留下空資料夾」。Rust 測試 42 項。原型新增 1b、1c 兩張畫板，設定頁的「開始轉檔」改成先開對話框。
 
 ---
 

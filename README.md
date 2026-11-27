@@ -35,4 +35,5 @@ cargo run --release --example probe_avif -- 圖1.png 圖2.jpg   # AVIF 固定參
 | `src-tauri/src/job.rs` | 複製、工作池、取消、原子寫入、進度事件 |
 | `src-tauri/src/commands.rs` | Tauri commands |
 | `src/views/` | 設定、轉檔中、報告三個畫面 |
+| `src/components/PreflightDialog.vue` | 開始前確認（預檢）對話框 |
 | `src/stores/job.ts` | Pinia store |

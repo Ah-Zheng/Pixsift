@@ -17,6 +17,7 @@ pub fn run() {
         .invoke_handler(tauri::generate_handler![
             commands::cpu_count,
             commands::scan_sources,
+            commands::preflight,
             commands::start_job,
             commands::cancel_job,
             commands::save_csv,
