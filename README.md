@@ -1,7 +1,7 @@
 # cpwebp-desktop
 
 把 `cpwebp.sh`（批次複製圖片，以多組參數試轉並挑最佳 WebP）做成 Tauri 2 + Vue 3 + TypeScript 桌面應用。
-規劃筆記在 Obsidian Vault：`專案架構/cpwebp 桌面應用-架構規劃.md`。
+架構規劃、進度與待確認事項見 [`docs/architecture.md`](docs/architecture.md)。
 
 ## 開發
 

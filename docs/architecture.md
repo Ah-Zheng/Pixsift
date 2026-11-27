@@ -1,0 +1,388 @@
+# cpwebp 桌面應用 架構規劃
+
+> [!NOTE] 核心定位
+> 把 `~/Desktop/cmd/cpwebp.sh` 的功能做成桌面應用：選資料夾、按開始、即時看進度、最後看可排序的壓縮報告。轉檔邏輯移到 Rust 後端（Tauri 2），畫面用 Vue 3 + TypeScript。第一版目標是「行為與腳本一致」，再修掉腳本已知的問題。
+
+---
+
+## 目前進度（交接用，2026-11-27 09:33）
+
+> [!TIP] 換裝置接續時先讀這段
+> 跟 AI 說「接續 cpwebp 桌面應用」，AI 會先讀這份文件再往下談。本文件原本放在 Obsidian Vault，2026-11-27 起改在專案內維護（`docs/architecture.md`）。
+
+- **階段**：M0 完成；M1、M2、M3 的 **WebP 部分**完成（可實際轉檔）。AVIF（M1.5）未開始，UI 上的 AVIF 開關先停用。
+- **程式碼**：本專案（git，初次 commit `29cc01c`，分支 master；套件管理改用 pnpm，`cb231c1`）。開發指令、模組對照見 `README.md`。
+- **驗證狀態**：Rust 測試 26 項全過、clippy 0 警告、前端型別檢查與建置通過；三個畫面用瀏覽器假後端（`src/dev/mockBackend.ts`）點過一輪。**真 App 視窗內的點擊流程尚未實測**（終端機沒有螢幕錄製權限，無法截圖），拖放、資料夾對話框、在 Finder 顯示、匯出 CSV 需要人工試一次。
+- **下一步**：
+    1. 用 `pnpm tauri dev` 實際跑一批圖，回報畫面或行為問題。
+    2. M1.5：接 AVIF 編碼器。
+- **之前的階段**：規劃與 UI 原型（2026-11-26）。
+- **已定案**：
+    - 技術：Tauri 2 + Vue 3 + TS + Pinia；轉檔邏輯全在 Rust，直接呼叫 libwebp／libavif，不用 cwebp sidecar。
+    - 輸出格式：WebP 預設勾，AVIF 預設不勾，至少選一種。
+    - 輸出位置：預設與原圖同層，可選依格式分資料夾。
+    - 支援三種模式：複製到目標資料夾、原地處理、單一檔案。
+    - WebP 沿用 `cpwebp.sh` 試轉挑選；AVIF 沿用 `convert_to_webp.sh` 固定參數（PNG q80 s3 yuv444、JPG q75 s4）。
+- **UI 原型**（含深色模式；App 的色彩 token 與原型同名，原型改色時可直接對照）：[設計畫布](https://claude.ai/artifact/ARSSx768jptCXx5vj9pcC3)（設定、轉檔中、報告三個畫面，可點擊；只有自己的帳號看得到）。數字是範例資料。
+- **參考腳本只在原本那台 Mac**：`~/Desktop/cmd/cpwebp.sh`、`~/Desktop/cmd/convert_to_webp.sh`。需要的邏輯已整理在本文件的「現有腳本功能盤點」與「AVIF 參數」，別台裝置沒有腳本也能接續。
+
+---
+
+## M0 實測結果（2026-11-27）
+
+用 `cargo run --release --example probe` 拿 3 張本機圖片，每組試轉參數分別跑 Rust 版與 cwebp 1.6.0（Intel Mac，8 核）。
+
+| 圖 | 結果 |
+|---|---|
+| 1280×720 PNG 截圖（不透明） | 8 組參數體積與 cwebp **逐 byte 相同**；PSNR 差 ≤ 0.05 dB |
+| 1104×668 PNG（透明） | 8 組參數體積逐 byte 相同；PSNR 差 ≤ 0.01 dB |
+| 1200×675 JPG | 體積差 +94 到 +1052 B（lossy）、−9700 B（near_lossless）；PSNR 差 ≤ 0.06 dB |
+
+- **參數都設得到**：`quality`、`method`、`use_sharp_yuv`、`near_lossless`、`WebPConfigLosslessPreset` 皆由 `libwebp-sys` 0.14.4 開放。
+- **JPG 有差異的原因（推論，未驗證）**：Rust 版用 `image` crate（zune-jpeg）解碼，cwebp 用 libjpeg，兩者解出的像素略有不同。PNG 解碼結果一致，所以 PNG 完全相同。
+- **耗時**：單組試轉 Rust 版普遍比 cwebp 快 10% 到 40%（例如 PNG 無損 2249 ms 對 2522 ms），與「編碼本身一樣快、省在固定開銷」的推論相符。只量一次，沒有重複取平均。
+- **新發現（腳本本來就有）**：透明 PNG 用有損參數時，PSNR 只有 18 dB 左右（cwebp 也一樣），因為完全透明像素底下的 RGB 被編碼器改掉了，卻仍算進 PSNR。結果是透明圖幾乎都只會選到無損或近無損。要不要改成「透明像素不計入 PSNR」列入待確認。
+
+## 實作與規劃的差異
+
+- **暫存檔**：沒有用「每個工作一個暫存資料夾」，改成寫到輸出檔同資料夾的隱藏檔 `.<檔名>.cpwebp-<pid>-<流水號>.tmp` 再 `rename`。原因：暫存資料夾若在別的磁碟（例如外接硬碟），`rename` 會失敗。流水號一樣能避免撞名。
+- **試轉結果不寫暫存檔**：編碼結果留在記憶體，只有選中的那份寫出，已知問題 1 從根本消失（有測試）。
+- **撞名規則**：同資料夾內去副檔名同名的轉檔項目，依檔名排序第一個用 `name.webp`，其餘改 `name.原副檔名.webp`；來源已有同名 `.webp` 時，全部改用長檔名。
+- **複製模式**：目標資料夾不能放在來源裡面（會被下次掃描掃到），直接擋下。
+- **原檔處理**：只有原地模式可勾「刪除原圖」；複製模式一律保留目標內的原圖副本（腳本會刪）。
+- **輸入範圍**：第一版只轉 png／jpg／jpeg，與腳本相同；bmp、tiff 等延後。
+
+---
+
+## 使用者原始需求
+
+- 把 `cpwebp.sh` 的內容做成桌面應用。
+- 用 Tauri 開發，UI 用 Vue 3 + TS。
+- 先規劃並記錄。
+- 要的是腳本的功能，不必沿用 cwebp（2026-11-26 澄清）。
+- 所有圖片都能轉成 AVIF 或 WebP（2026-11-26 澄清）。
+- AVIF 參考 `~/Desktop/cmd/convert_to_webp.sh` 的做法（2026-11-26）。
+
+---
+
+## 現有腳本功能盤點
+
+來源：`~/Desktop/cmd/cpwebp.sh`（2026-11-26 讀取）。
+
+| 功能 | 腳本做法 | 桌面版對應 |
+|---|---|---|
+| 依賴檢查 | `command -v cwebp`，沒有就提示 `brew install webp` | libwebp 靜態連結進 App，不需使用者安裝 |
+| 輸入 | 參數或 `read -p` 輸入來源 A、目標 B | 資料夾選擇器 + 拖放 |
+| 模式判定 | B 留空或等於 A → 原地模式；否則複製模式 | 明確的模式切換，原地模式需二次確認 |
+| 掃描 | `find` 11 種副檔名（png/jpg/jpeg/gif/svg/ico/webp/bmp/tiff/heic/avif） | Rust `walkdir`，副檔名清單可設定 |
+| 複製 | `ditto` 保留目錄結構複製到 B | Rust `std::fs::copy` + 建立父目錄 |
+| 轉檔對象 | 只轉 png/jpg/jpeg，只輸出 WebP | 擴充輸入格式，輸出可選 WebP／AVIF／兩者，見「輸出格式」 |
+| 並行 | `xargs -P $(sysctl -n hw.ncpu)` 自我呼叫 `__worker` | Rust 工作池，並行數可調，預設 CPU 核心數 |
+| 參數試轉 | 依序試 lossy 90/95/100/85/80、near_lossless 95/90；PNG 先試 `-lossless -z 9` | 同左，做成可編輯的「試轉策略」 |
+| 畫質分級 | 用 `-print_psnr` 的 Total 值分 Tier：≥40（含 inf/99）、≥35、≥30、其他 0 | 同左 |
+| 挑選規則 | 體積比原圖小者中取 Tier 最高，同 Tier 取最小；拿到 Tier 40 就早停 | 同左 |
+| 保底 | 全部都比原圖大時，仍輸出最小的那個（強制轉 WebP 政策） | 同左，報告標記「體積增加」，可設定改為保留原檔 |
+| 原檔處理 | `KEEP_ORIGINAL_IN_TARGET=false`：轉好後刪原圖 | 選項，預設不刪 |
+| 報告 | `column -t` 排出：路徑、原始、WebP、減少、壓縮率、色彩狀態，加總計 | 可排序、可篩選的表格 + 總計卡片 + 匯出 CSV |
+
+---
+
+## 腳本已知問題（桌面版要修）
+
+> [!WARNING] 這些是讀碼推論，尚未實測重現
+> 第一版先寫測試把它們重現出來，再決定修法。
+
+1. **暫存檔撞名**：暫存檔名是 `temp_try_${檔名}.webp`，放在 B 的根目錄（工作目錄）。不同子資料夾裡有同名圖（例如 `a/logo.png`、`b/logo.png`）並行處理時，會互相覆寫或刪掉對方的暫存檔。
+2. **輸出撞名**：同資料夾有 `icon.png` 和 `icon.jpg` 時，兩者都輸出 `icon.webp`，後寫的蓋掉先寫的，報告卻列兩筆。
+3. **原地模式會刪原檔**：原地模式下 `KEEP_ORIGINAL_IN_TARGET=false` 一樣生效，等於直接刪掉 A 裡的原始 PNG/JPG，沒有確認。
+4. **失敗不回報**：worker 一律 `exit 0`，失敗只印一行文字，總結看不出失敗數量。
+5. **複製模式會複製用不到的格式**：gif/svg/ico 等也複製過去，這是刻意的（保留完整圖檔資料夾），桌面版保留此行為但做成選項。
+6. **路徑含 `|`**：報告以 `|` 分欄，檔名含 `|` 會讓表格錯位（桌面版改用結構化資料，自然解決）。
+
+---
+
+## 整體架構
+
+```mermaid
+flowchart LR
+    subgraph UI["前端：Vue 3 + TS"]
+        Setup["設定頁：選資料夾、模式、選項"]
+        Progress["進度頁：總進度、逐檔狀態、取消"]
+        Report["報告頁：表格、總計、匯出"]
+    end
+    subgraph Core["後端：Rust（Tauri 2）"]
+        Cmd["Commands：scan / start / cancel"]
+        Scanner["掃描與複製"]
+        Pool["工作池（並行數 N）"]
+        Encoder["試轉與挑選邏輯"]
+    end
+    Libwebp["libwebp（靜態連結）"]
+    Libavif["libavif（靜態連結）"]
+    Setup -->|invoke| Cmd
+    Cmd --> Scanner --> Pool --> Encoder -->|FFI 呼叫| Libwebp
+    Encoder -->|FFI 呼叫| Libavif
+    Encoder -->|Channel 事件| Progress
+    Pool -->|完成摘要| Report
+```
+
+### 關鍵決策
+
+| 決策 | 選擇 | 理由 | 替代方案 |
+|---|---|---|---|
+| 轉檔引擎 | Rust 直接呼叫 libwebp（`libwebp-sys` 的進階 API `WebPConfig`），不用 sidecar | 原圖只解碼一次、編碼結果留在記憶體、PSNR 在程式內算，見下方「效能分析」 | 打包 `cwebp` 為 sidecar：與腳本結果最容易對照，留作 M1 的比對基準 |
+| 邏輯放哪 | 全在 Rust | 檔案操作、並行、取消都在後端，前端只顯示 | 前端用 shell plugin 呼叫：權限面太大、難取消 |
+| 並行模型 | `rayon` 執行緒池（放在 `spawn_blocking` 內），每檔一個工作；用 `AtomicBool` 取消旗標，每次試轉前檢查 | 編碼改在行程內，變成純 CPU 工作，適合 rayon | `tokio` + `Semaphore`：適合等子行程，用在 sidecar 方案 |
+| 進度回傳 | Tauri 2 `Channel<ProgressEvent>` | 有序、一對一綁定單次工作 | 全域 `emit` 事件：多視窗時要自己過濾 |
+| 暫存檔 | 每個工作建立專屬暫存資料夾，檔名用流水號 | 根治撞名問題 | 原地加後綴：仍可能撞 |
+| 寫入 | 先寫暫存再 `rename` 到目的地 | 中途取消或當掉不會留下半個檔 | 直接寫：可能殘留壞檔 |
+| 狀態管理 | Pinia（設定、目前工作、報告） | Vue 3 慣用 | 單純 `reactive`：頁面一多就亂 |
+| 平台 | 先 macOS（arm64） | 與腳本一致 | libwebp 可跨平台編譯，之後加 Windows／Linux 主要是路徑與打包 |
+
+### 效能分析：Rust 重寫快在哪
+
+> [!WARNING] 以下是推論，尚未量測
+> M1 要拿同一批圖，分別跑腳本和 Rust 版計時，數字以實測為準。
+
+- **編碼本身不會變快**：耗時大頭是 libwebp 編碼（尤其 `-m 6`），cwebp 和 Rust 版呼叫的是同一套 C 程式庫。
+- **真正省下的部分**：
+    - **解碼只做一次**：腳本每試一組參數就重新讀檔、解碼一次 PNG/JPG，PNG 最多試 8 次。Rust 版解碼一次，8 次試轉共用同一份像素資料。
+    - **不寫暫存檔**：編碼結果放在記憶體比大小，只有選中的那份才寫入磁碟。
+    - **不開子行程**：腳本每次試轉要開 cwebp，另外還有 `echo`、`cut`、`sed`、`stat`、`awk` 等十幾個小行程，Rust 版全在同一個行程裡做。
+    - **PSNR 在程式內算**：用 libwebp 的 `WebPPictureDistortion`，不用解析文字輸出。
+- **預期效果**：大圖仍以編碼時間為主，整體大概只快一些；小圖多的資料夾，每張的固定開銷佔比高，差距會比較明顯。
+- **參數對應**（`libwebp-sys` 是否都有開放出來，M0 要驗證）：
+    - `-q`：`config.quality`
+    - `-m 6`：`config.method`
+    - `-sharp_yuv`：`config.use_sharp_yuv`
+    - `-near_lossless N`：`config.near_lossless` 加 `lossless = 1`
+    - `-lossless -z 9`：`WebPConfigLosslessPreset(&config, 9)`
+- **解碼**：只轉 PNG/JPG，用 `image` crate 解碼。要注意 alpha 通道與 16-bit PNG 的處理是否與 cwebp 一致。
+- **純 Rust 編碼器不適用**：`image-webp` 目前只支援無損編碼，做不出腳本的 lossy 試轉。
+
+### 輸出格式：WebP／AVIF
+
+> [!NOTE] 需求（2026-11-26 使用者澄清）
+> 不是把 AVIF 轉成 WebP，而是所有圖片都能轉成 AVIF 或 WebP。
+
+#### 格式選擇與輸出位置
+
+- **輸出格式選項**：WebP、AVIF 兩個勾選框，預設只勾 WebP，AVIF 不勾（2026-11-26 決定）。選兩者時並排輸出 `icon.webp` 與 `icon.avif`，方便網頁用 `<picture>` 讓瀏覽器自己挑。
+- **輸出位置**（2026-11-26 決定）：
+    - **預設：與原圖同層**。複製模式在 B 裡保留原目錄結構，`img/a.png` 旁邊產生 `img/a.webp`、`img/a.avif`。網頁引用只要換副檔名，`<picture>` 的各個來源路徑也一致。
+    - **選項：分格式資料夾**。輸出到 `B/webp/…`、`B/avif/…`，各自保留目錄結構，適合分開上傳 CDN。對應 `convert_to_webp.sh` 的 `webp_images`／`avif_images`（該腳本只處理最上層，不含子資料夾）。
+- **單一檔案模式**（2026-11-26 決定支援）：拖一張或多張圖進來，不用選資料夾，輸出到原圖所在資料夾，原圖不動。對應 `convert_to_webp.sh` 傳入檔案路徑時的行為。
+- **撞名檢查**：預檢要同時檢查 `.webp` 與 `.avif` 的輸出路徑。
+
+#### 輸入範圍
+
+「所有圖片」的建議定義：
+
+| 輸入 | 第一版 | 理由 |
+|---|---|---|
+| png、jpg、jpeg | 轉 | 腳本原本就轉 |
+| bmp、tiff | 轉 | `image` crate 可直接解碼 |
+| webp、avif | 轉成另一種格式；同格式只在重壓後更小時才換 | 避免同格式重壓越壓越糊 |
+| gif | 靜態才轉，動畫只複製 | 動畫轉檔要逐格處理，另案 |
+| heic | 只複製 | 解碼要 libheif，授權與專利較複雜，另案 |
+| svg、ico | 只複製 | svg 是向量圖，轉點陣會失真；ico 是 favicon 專用格式 |
+
+#### AVIF 編碼器候選
+
+M0 實測決定：
+
+| 候選 | 優點 | 缺點 |
+|---|---|---|
+| libavif（C，經 Rust binding，搭配 aom 或 SVT-AV1） | 同一套程式庫可編碼也可解碼、支援無損、速度選項多 | 要編譯 C 依賴（cmake、nasm），打包較麻煩 |
+| `ravif`（純 Rust，底層 rav1e） | 好建置、好打包 | 據了解不支援無損（待驗證）；要算 PSNR 還得另外找 AVIF 解碼器 |
+
+建議先試 libavif：挑選需要「編碼後解碼回來算 PSNR」，一套程式庫兩件事都能做。
+
+#### AVIF 參數（參考 `convert_to_webp.sh`）
+
+來源：`~/Desktop/cmd/convert_to_webp.sh`（2026-11-26 讀取）。libavif 對應欄待 M0 驗證。
+
+| 輸入 | 腳本指令 | 意思 | libavif 對應 |
+|---|---|---|---|
+| PNG | `avifenc -j all -s 3 -q 80 --yuv 444` | 視覺無損：保留全部色彩取樣，品質 80，速度 3（較慢、較小） | `encoder->quality = 80`、`encoder->speed = 3`、`image->yuvFormat = AVIF_PIXEL_FORMAT_YUV444` |
+| JPG／JPEG | `avifenc -j all -s 4 -q 75` | 高畫質有損，品質 75，速度 4；色彩取樣用 avifenc 預設 | `quality = 75`、`speed = 4`，色彩取樣預設值待查 |
+
+- **預設策略為「固定參數」**：照上表每張只編碼一次，不做試轉搜尋。原因是 AVIF 編碼慢，而且這組參數是使用者已經在用的設定。
+- **品質搜尋為選用**：進階設定可改成「品質二分搜尋」，找出 PSNR ≥ 40 的最小檔，預估每張 3 到 4 次編碼（次數待實測）。
+- **固定參數也算 PSNR**：編完仍解碼回來算分數與 Tier，報告才有畫質欄；「比原圖大」的保底規則照樣套用。
+- **執行緒不要疊加**：腳本的 `-j all` 讓單張圖用滿所有核心，但桌面版已經同時處理 N 張圖。每張 AVIF 的 `maxThreads` 要壓低（例如 `核心數 / 並行數`），否則執行緒數會變成 N × 核心數，反而變慢。
+
+#### 兩格式共用規則
+
+- **WebP 仍用 `cpwebp.sh` 的試轉邏輯**：`convert_to_webp.sh` 的 WebP 是固定參數（PNG `-lossless -z 9`、JPG `-q 100 -m 6`），等於 cpwebp 試轉清單裡的其中兩組，cpwebp 的挑選結果不會比它差。
+- **畫質指標統一**：兩種格式都改成「解碼輸出檔、與原圖逐像素比對」自己算 PSNR，不用各家程式庫的內建數字，報告裡 WebP 和 AVIF 的分數才能直接比較。Tier 與挑選規則兩種格式共用。
+
+---
+
+## 後端介面草案（Rust ↔ 前端）
+
+```ts
+// 前端型別（與 Rust struct 用 serde camelCase 對齊）
+type Mode = 'copy' | 'inPlace' | 'files'   // files：單一檔案模式
+type OutputFormat = 'webp' | 'avif'
+
+interface JobOptions {
+    source: string | string[]      // 資料夾，或單一檔案模式下的檔案清單
+    target: string | null          // inPlace、files 時為 null
+    mode: Mode
+    concurrency: number            // 預設 CPU 核心數
+    keepOriginal: boolean          // 預設 true
+    copyExtensions: string[]       // 複製模式要帶過去的格式
+    convertExtensions: string[]    // 預設 ['png','jpg','jpeg','bmp','tiff','webp','avif','gif']
+    outputFormats: OutputFormat[]  // 預設 ['webp']，至少選一個
+    webpTrials: Trial[]            // WebP 試轉策略，預設同腳本
+    avifStrategy:                  // 預設 fixed，參數來自 convert_to_webp.sh
+        | { kind: 'fixed'; png: AvifParams; jpg: AvifParams }
+        | { kind: 'search'; minQuality: number; maxQuality: number; speed: number }
+    outputLayout: 'sideBySide' | 'perFormatFolder' // 與原圖同層，或分到 webp_images／avif_images
+    whenLarger: 'forceOutput' | 'keepOriginal' // 腳本行為為 forceOutput
+}
+
+interface Trial { name: string; args: string[]; pngOnly?: boolean }
+interface AvifParams { quality: number; speed: number; yuv: '444' | '422' | '420' | 'auto' }
+// 預設：png = { quality: 80, speed: 3, yuv: '444' }；jpg = { quality: 75, speed: 4, yuv: 'auto' }
+
+// commands
+scanFolder(source: string, exts: string[]): Promise<{ total: number; convertible: number; bytes: number }>
+startJob(options: JobOptions, onEvent: Channel<ProgressEvent>): Promise<JobId>
+cancelJob(id: JobId): Promise<void>
+exportReport(id: JobId, path: string): Promise<void>   // CSV
+
+// 事件
+type ProgressEvent =
+    | { kind: 'copyProgress'; done: number; total: number }
+    | { kind: 'fileStarted'; path: string }
+    | { kind: 'fileDone'; result: FileResult }
+    | { kind: 'jobDone'; summary: Summary }
+
+interface FileResult {
+    path: string                   // 相對路徑（原圖）
+    format: OutputFormat           // 選兩者時，同一張圖會有兩筆
+    status: 'ok' | 'larger' | 'failed' | 'skipped'
+    origBytes: number
+    outBytes: number | null
+    psnr: number | 'inf' | null
+    tier: 0 | 30 | 35 | 40
+    trial: string | null           // 最後採用哪組參數（AVIF 為品質值）
+    error?: string
+}
+```
+
+---
+
+## 前端畫面規劃
+
+1. **設定頁**
+    - 來源、目標資料夾（`@tauri-apps/plugin-dialog`，支援拖放）。
+    - 模式：複製／原地；選原地時顯示紅色警示，「刪除原檔」需勾選確認。
+    - 輸出格式：WebP、AVIF 勾選框，預設只勾 WebP，至少留一個。
+    - 輸出位置：與原圖同層（預設）／分格式資料夾。
+    - 拖入單張或多張圖時自動切到單一檔案模式。
+    - 進階（收合）：並行數、WebP 試轉策略、AVIF 品質範圍與速度（可排序、增刪）、體積變大時的處理方式。
+    - 「預檢」：顯示將處理幾張、總大小、會不會撞名。
+2. **進度頁**
+    - 總進度條、已省下容量即時累計、目前處理中的檔案。
+    - 失敗清單即時出現；取消按鈕。
+3. **報告頁**
+    - 表格欄位同腳本：路徑、原始、輸出大小、減少、壓縮率、色彩狀態，另加「格式」「採用參數」「狀態」。選兩者時並列 WebP 與 AVIF 大小，標出較小的一個。
+    - 依欄位排序、依狀態篩選、點路徑在 Finder 顯示（`plugin-opener`）。
+    - 總計卡片與匯出 CSV。
+
+---
+
+## 專案結構草案
+
+```text
+cpwebp-desktop/
+├── src/                      # Vue 3 + TS
+│   ├── views/                # SetupView / ProgressView / ReportView
+│   ├── components/
+│   ├── stores/job.ts         # Pinia
+│   ├── api/tauri.ts          # invoke 與型別包裝
+│   └── utils/format.ts       # formatSize（對應腳本 format_size）
+├── src-tauri/
+│   ├── src/
+│   │   ├── commands.rs
+│   │   ├── scanner.rs        # 掃描、複製
+│   │   ├── encoders/
+│   │   │   ├── webp.rs       # libwebp 試轉
+│   │   │   └── avif.rs       # libavif 固定參數／品質搜尋
+│   │   ├── metrics.rs        # 解碼輸出檔、算 PSNR、Tier
+│   │   ├── select.rs         # 挑選與保底規則（兩格式共用）
+│   │   ├── job.rs            # 工作池、取消、事件
+│   │   └── report.rs         # CSV 匯出
+│   └── tauri.conf.json
+└── tests/fixtures/           # 測試用圖（含同名、透明 PNG、極小圖）
+```
+
+---
+
+## 里程碑
+
+| 階段 | 內容 | 完成標準 |
+|---|---|---|
+| M0 鷹架 | `pnpm create tauri-app`（Vue + TS）、Pinia、接上 `libwebp-sys` | 用 Rust 把一張 PNG 編成 WebP 並算出 PSNR；確認上述參數都設得到 |
+| M1 核心邏輯（WebP） | `encoders/webp.rs`、`metrics.rs`、`select.rs`：解碼一次、記憶體內試轉、PSNR、Tier、挑選、保底 | 單元測試覆蓋挑選規則；同一批圖與腳本比對，PSNR 與體積差距在可接受範圍；附兩者耗時 |
+| M1.5 AVIF | 實測 libavif 與 ravif、擇一接上；`encoders/avif.rs` 先做固定參數，再做選用的品質搜尋 | 同一批圖分別用 `convert_to_webp.sh` 與桌面版產出 AVIF，比對體積與 PSNR；附耗時 |
+| M2 工作流程 | 掃描、複製、工作池、取消、暫存與原子寫入 | 已知問題 1、2 有測試且通過；取消後無殘留暫存檔 |
+| M3 UI | 三個頁面、進度事件、報告表格 | 能完整跑完一批圖並看到報告 |
+| M4 安全與體驗 | 原地模式確認、預檢、撞名提示、匯出 CSV | 已知問題 3、4 修掉 |
+| M5 打包 | `tauri build` 產出 .dmg，簽章視需要 | 在另一台沒裝 webp、libavif 的 Mac 上能跑 |
+
+---
+
+## 待確認
+
+- [ ] 原檔預設保留還是刪除？（腳本預設刪除，規劃預設保留）
+- [ ] 體積變大時，預設仍強制輸出 WebP（腳本行為）還是保留原檔？
+- [ ] 只做 macOS，還是之後要 Windows？（影響路徑處理與打包）
+- [x] 專案程式碼放哪個資料夾、是否要放 git？→ `~/Documents/myCode/cpwebp-desktop`，已 commit（2026-11-27，`29cc01c`）
+- [ ] 試轉策略要不要開放給使用者編輯，還是固定同腳本？
+- [ ] 輸入範圍照上方「輸出格式」的建議表，還是要調整？（特別是 heic、動畫 gif）
+- [x] 輸出格式預設選哪個？→ 預設只勾 WebP，AVIF 預設不勾，可自行勾選（2026-11-26 決定，取代先前「兩者都勾」）
+- [x] 輸出位置 → 預設與原圖同層，分格式資料夾為選項（2026-11-26 決定）
+- [x] 要不要支援單一檔案模式？→ 要支援（2026-11-26 決定）
+- [ ] 專案名稱要不要從 cpwebp 改掉？（已不只 WebP）
+- [ ] 輸出撞名（如 `close.png` 與 `close.jpg`）怎麼處理？原型暫定後者改名為 `close.jpg.webp`
+- [ ] 結果允許與腳本有些微差異嗎？（libwebp 版本或解碼方式不同，體積可能差幾個 byte）
+    - 實測：PNG 完全相同，JPG 差幾十到幾千 byte，見「M0 實測結果」。
+- [ ] 透明像素要不要排除在 PSNR 之外？（目前照腳本全部計入，透明圖有損參數幾乎選不到）
+
+---
+
+## 討論紀錄
+
+> 註：17:2x、17:3x 為事後校正，當時未查本機時間，只能確定落在該十分鐘內。
+
+- 2026-11-26 17:15 [Claude Code] 建立規劃：轉檔引擎用 cwebp sidecar 以保持與腳本一致；邏輯全放 Rust；先做 macOS。
+- 2026-11-26 17:2x [Claude Code] 使用者澄清：要的是腳本的功能，不必沿用 cwebp。改為 Rust 直接呼叫 libwebp，cwebp 只留作比對基準。效能預估：編碼本身一樣快，省在只解碼一次、不寫暫存檔、不開子行程，實際差距待 M1 量測。
+- 2026-11-26 17:2x [Claude Code] 使用者澄清：所有圖片都能轉成 AVIF 或 WebP（不是 AVIF 轉 WebP）。新增輸出格式選項（WebP／AVIF／兩者）、擴充輸入範圍建議表；AVIF 編碼器傾向 libavif（可編可解），改用品質二分搜尋；兩格式統一自己算 PSNR。新增 M1.5。
+- 2026-11-26 17:3x [Claude Code] AVIF 改參考 `convert_to_webp.sh`：預設固定參數（PNG q80 s3 yuv444、JPG q75 s4），品質搜尋降為選用；每張 AVIF 的執行緒要配合並行數壓低。WebP 維持 cpwebp 試轉。新增輸出位置與單檔模式兩項待確認。
+- 2026-11-26 17:3x [使用者] 輸出格式預設 WebP 與 AVIF 都產生，可取消其一；支援單一檔案模式（輸出到原圖資料夾）。[Claude Code] 輸出位置建議預設與原圖同層、分格式資料夾為選項，待確認。
+- 2026-11-26 17:3x [使用者] 輸出位置照建議（預設同層，分格式資料夾為選項）；輸出格式改為預設只勾 WebP，AVIF 預設不勾。
+- 2026-11-26 17:42 [Claude Code] 畫出可點擊原型（設定、轉檔中、報告三個畫面），連結見「外部參考文獻」。數字皆為範例資料；撞名處理方式為暫定。
+- 2026-11-26 17:43 [Claude Code] 使用者要換裝置，新增「目前進度（交接用）」段落：已定案事項、原型連結、下一步。
+- 2026-11-27 09:03 [Claude Code] 使用者指示開始實作，專案放 `~/Documents/myCode/cpwebp-desktop`。完成 M0：Tauri 2 + Vue 3 + TS + Pinia 鷹架，libwebp 參數全數設得到，與 cwebp 比對 PNG 體積逐 byte 相同，見「M0 實測結果」。
+- 2026-11-27 09:33 [Claude Code] 使用者指示「畫面照 artifact 原型做」。完成 WebP 的挑選邏輯、掃描與撞名、工作池與取消、三個畫面；AVIF 開關先停用。與規劃的差異見「實作與規劃的差異」。真 App 內的點擊流程尚未實測。
+- 2026-11-27 09:39 [Claude Code] 原型新增深色模式，App 跟進：CSS 變數改用原型的 token 名稱與色值（淺色一併改成新的藍色系），標題列右側加淺色／深色切換，選擇存在 localStorage，沒選過時跟隨系統（原型畫布預設是 light，App 改成跟隨系統）。已在瀏覽器假後端檢查深淺兩色三個畫面，主控台無錯誤。
+- 2026-11-27 [Claude Code] 套件管理改用 pnpm（`cb231c1`）。本文件從 Obsidian Vault 搬進專案 `docs/architecture.md`，之後只在專案內更新。
+
+---
+
+## 參考資源
+
+### 相關規劃
+- 同類規劃（Obsidian Vault）：`專案架構/升級評估工具-架構規劃.md`
+
+### 外部參考文獻
+- [UI 原型（Claude 設計畫布，僅自己可見）](https://claude.ai/artifact/ARSSx768jptCXx5vj9pcC3)
+- [libwebp-sys（crates.io）](https://crates.io/crates/libwebp-sys)
+- [libwebp 進階編碼 API](https://developers.google.com/speed/webp/docs/api)
+- [libavif（GitHub）](https://github.com/AOMediaCodec/libavif)
+- [ravif（crates.io）](https://crates.io/crates/ravif)
+- [Tauri 2：Calling the Frontend from Rust（Channel）](https://v2.tauri.app/develop/calling-frontend/)
+- [cwebp 參數說明](https://developers.google.com/speed/webp/docs/cwebp)
