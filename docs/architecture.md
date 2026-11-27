@@ -426,7 +426,7 @@ cpwebp-desktop/
 - [x] 輸出格式預設選哪個？→ 預設只勾 WebP，AVIF 預設不勾，可自行勾選（2026-11-26 決定，取代先前「兩者都勾」）
 - [x] 輸出位置 → 預設與原圖同層，分格式資料夾為選項（2026-11-26 決定）
 - [x] 要不要支援單一檔案模式？→ 要支援（2026-11-26 決定）
-- [ ] 專案名稱要不要從 cpwebp 改掉？（已不只 WebP）
+- [x] 專案名稱要不要從 cpwebp 改掉？→ App 名稱改為 Pixsift（pixel＋sift，篩出最佳的轉檔結果），並換上新圖示；bundle identifier、資料夾與 crate 名稱不動，避免既有設定（localStorage）遺失（2026-11-27 決定）
 - [ ] 輸出撞名（如 `close.png` 與 `close.jpg`）怎麼處理？原型暫定後者改名為 `close.jpg.webp`
 - [ ] 結果允許與腳本有些微差異嗎？（libwebp 版本或解碼方式不同，體積可能差幾個 byte）
     - 實測：PNG 完全相同，JPG 差幾十到幾千 byte，見「M0 實測結果」。
@@ -480,3 +480,4 @@ cpwebp-desktop/
 - [ravif（crates.io）](https://crates.io/crates/ravif)
 - [Tauri 2：Calling the Frontend from Rust（Channel）](https://v2.tauri.app/develop/calling-frontend/)
 - [cwebp 參數說明](https://developers.google.com/speed/webp/docs/cwebp)
+- 2026-11-27 [Claude Code] 使用者要求設計 logo 並取名。App 改名 Pixsift，圖示原稿 `src-tauri/icons/app-icon.svg`（大框篩成小圖＋綠勾，藍色沿用 UI accent），以 `tauri icon` 產出各尺寸。`productName`、視窗與網頁標題已改；identifier 維持 `com.local.cpwebp-desktop`。

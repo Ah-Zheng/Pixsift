@@ -1,4 +1,6 @@
-# cpwebp-desktop
+# Pixsift
+
+批次把圖片轉成 WebP／AVIF：每張圖以多組參數試轉，在畫質門檻內挑出最小的檔案。專案資料夾與 crate 仍沿用舊名 `cpwebp-desktop`。
 
 把 `cpwebp.sh`（批次複製圖片，以多組參數試轉並挑最佳 WebP）做成 Tauri 2 + Vue 3 + TypeScript 桌面應用，另可輸出 AVIF（預設參數同 `convert_to_webp.sh`，進階設定可改成品質搜尋）。
 架構規劃、進度與待確認事項見 [`docs/architecture.md`](docs/architecture.md)。
@@ -31,11 +33,15 @@ rustup target add aarch64-apple-darwin x86_64-apple-darwin   # 第一次需要
 pnpm build       # Universal（Intel＋Apple Silicon），約 10 分鐘
 ```
 
-打包完會把 `cpwebp_<版本>_universal.dmg` 與 `cpwebp.app` 複製到專案根目錄的 `release/`（`scripts/collect-bundle.mjs`，已加入 .gitignore）；原始產出仍在 `src-tauri/target/universal-apple-darwin/release/bundle/`。只要本機架構可用 `pnpm build:local`（較快，一樣複製到 `release/`）。
+打包完會把 `Pixsift_<版本>_universal.dmg` 與 `Pixsift.app` 複製到專案根目錄的 `release/`（`scripts/collect-bundle.mjs`，已加入 .gitignore）；原始產出仍在 `src-tauri/target/universal-apple-darwin/release/bundle/`。只要本機架構可用 `pnpm build:local`（較快，一樣複製到 `release/`）。
 
 - libwebp、libavif、libaom 都靜態連結，使用者的 Mac 不需安裝任何套件；最低系統版本 macOS 10.15（Apple Silicon 為 11.0）。
 - 最低版本由 `src-tauri/.cargo/config.toml` 的 `MACOSX_DEPLOYMENT_TARGET` 與 `tauri.conf.json` 的 `bundle.macOS.minimumSystemVersion` 共同決定，要改時兩處一起改。
-- 只有 ad-hoc 簽章、沒有公證：從網路或 AirDrop 拿到的 App，第一次要在 Finder 按右鍵 →「打開」，或到「系統設定 → 隱私權與安全性」按「強制打開」。若顯示「已損毀」，執行 `xattr -cr /Applications/cpwebp.app`。
+- 只有 ad-hoc 簽章、沒有公證：從網路或 AirDrop 拿到的 App，第一次要在 Finder 按右鍵 →「打開」，或到「系統設定 → 隱私權與安全性」按「強制打開」。若顯示「已損毀」，執行 `xattr -cr /Applications/Pixsift.app`。
+
+## 圖示
+
+原稿是 `src-tauri/icons/app-icon.svg`，改完執行 `pnpm tauri icon src-tauri/icons/app-icon.svg` 重產各尺寸，再刪掉多產出的 `android/`、`ios/`、`64x64.png`。
 
 ## 結構
 
