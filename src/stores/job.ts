@@ -43,6 +43,8 @@ export const useJobStore = defineStore("job", () => {
   const scanError = ref<string | null>(null);
   const mode = ref<Mode>("copy");
   const target = ref("");
+  /** 最近一次自動帶入的目標（來源資料夾-optimized）；目標仍是這個值才算「使用者沒改過」，換來源時才可以覆寫 */
+  let autoTarget = "";
   const webp = ref(true);
   const avif = ref(false);
   const layout = ref<Layout>("sideBySide");
@@ -67,17 +69,16 @@ export const useJobStore = defineStore("job", () => {
     try {
       const result = await api.scanSources(paths);
       if (seq !== scanSeq) return;
-      // 同一個來源重新掃描（例如「再轉一批」）時保留使用者選的目標資料夾
-      const sameRoot = scan.value?.kind === "folder" && scan.value.root === result.root;
       sources.value = paths;
       scan.value = result;
       if (result.kind === "files") {
         // 選圖片時保留「複製到目標」（輸出寫進目標資料夾）；原地處理只適用資料夾
         if (mode.value === "inPlace") mode.value = "files";
-      } else {
-        if (mode.value === "files") mode.value = "copy";
-        if (!sameRoot || !target.value.trim()) target.value = `${result.root}-optimized`;
-      }
+      } else if (mode.value === "files") mode.value = "copy";
+      // 只在目標空白或仍是上次自動帶入的值時改成新來源的建議值；使用者自己選或輸入的目標一律保留。
+      // 選圖片沒有建議值，前一個資料夾帶入的目標要清掉，免得輸出到舊來源旁
+      const userSet = target.value.trim() !== "" && target.value !== autoTarget;
+      if (!userSet) target.value = autoTarget = result.kind === "folder" && result.root ? `${result.root}-optimized` : "";
     } catch (e) {
       if (seq === scanSeq) scanError.value = String(e);
     } finally {
@@ -93,6 +94,7 @@ export const useJobStore = defineStore("job", () => {
     sources.value = [];
     scan.value = null;
     if (mode.value === "files") mode.value = "copy";
+    if (target.value === autoTarget) target.value = autoTarget = "";
   }
 
   /** 單一檔案模式：從清單移除一張圖並重新掃描（撞名要重算）；移光就清除來源 */
