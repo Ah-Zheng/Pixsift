@@ -83,6 +83,7 @@ function deltaText(r: { origBytes: number; outBytes: number | null }) {
         <div v-for="s in saved" :key="s.format">
           <dt>{{ saved.length > 1 ? `${formatName(s.format)} 已省下` : "已省下" }}</dt><dd>{{ formatSize(s.bytes) }}</dd>
         </div>
+        <div v-if="run.skipped"><dt>已轉過跳過</dt><dd>{{ run.skipped }}</dd></div>
         <div><dt>已用時間</dt><dd>{{ formatDuration(elapsed) }}</dd></div>
         <div v-if="eta"><dt>預估剩餘</dt><dd>{{ eta }}</dd></div>
         <div><dt>失敗</dt><dd :style="{ color: failed.length ? 'var(--danger)' : undefined }">{{ failed.length }}</dd></div>

@@ -33,6 +33,10 @@ fn default_formats() -> Vec<Format> {
     vec![Format::Webp]
 }
 
+fn yes() -> bool {
+    true
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub enum Mode {
@@ -72,6 +76,9 @@ pub struct JobOptions {
     /// AVIF 的參數策略，預設固定參數。
     #[serde(default)]
     pub avif_strategy: avif::AvifStrategy,
+    /// 已轉過的格式不再轉：輸出位置已有檔案、同批會複製過去，或原圖旁已有同名輸出。
+    #[serde(default = "yes")]
+    pub skip_converted: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
@@ -109,6 +116,8 @@ pub struct FileResult {
 pub enum ProgressEvent {
     JobStarted {
         total: usize,
+        /// 每種格式都已轉過、整張跳過的圖片數。
+        skipped: usize,
         copy_total: usize,
         concurrency: usize,
         output_root: Option<String>,
@@ -168,13 +177,9 @@ fn run_inner(
         std::fs::create_dir_all(root).map_err(|e| format!("無法建立目標資料夾：{e}"))?;
     }
 
-    let converts: Vec<&Entry> = scan
-        .entries
-        .iter()
-        .filter(|e| e.action == Action::Convert)
-        .collect();
+    let plan = plan_converts(opts, out_root.as_deref(), &scan, &formats);
     // 選圖片＋複製到目標：只把轉出的檔寫進目標，不複製原圖
-    let copies: Vec<&Entry> = if opts.mode == Mode::Copy && scan.kind == SourceKind::Folder {
+    let copies: Vec<&Entry> = if copies_originals(opts, &scan) {
         scan.entries.iter().collect()
     } else {
         Vec::new()
@@ -184,13 +189,13 @@ fn run_inner(
     let cpus = std::thread::available_parallelism().map_or(4, |n| n.get());
     let ctx = Ctx {
         opts,
-        formats: &formats,
         avif_threads: (cpus / concurrency).max(1),
         cancel,
         emit,
     };
     emit(ProgressEvent::JobStarted {
-        total: converts.len(),
+        total: plan.todo.len(),
+        skipped: plan.skipped,
         copy_total: copies.len(),
         concurrency,
         output_root: out_root.as_ref().map(|p| p.to_string_lossy().into_owned()),
@@ -222,14 +227,14 @@ fn run_inner(
         .build()
         .map_err(|e| format!("無法建立工作池：{e}"))?;
     pool.install(|| {
-        converts.par_iter().for_each(|e| {
+        plan.todo.par_iter().for_each(|(e, formats)| {
             if cancel.load(Ordering::Relaxed) {
                 return;
             }
             emit(ProgressEvent::FileStarted {
                 path: e.rel_path.clone(),
             });
-            let results = convert_one(&ctx, out_root.as_deref(), e);
+            let results = convert_one(&ctx, out_root.as_deref(), e, formats);
             if !results.is_empty() {
                 emit(ProgressEvent::FileDone {
                     path: e.rel_path.clone(),
@@ -239,6 +244,74 @@ fn run_inner(
         });
     });
     Ok(())
+}
+
+fn copies_originals(opts: &JobOptions, scan: &ScanResult) -> bool {
+    opts.mode == Mode::Copy && scan.kind == SourceKind::Folder
+}
+
+/// 複製到目標時，原圖（含既有的 webp／avif）會被複製到的位置。
+fn copy_targets(opts: &JobOptions, root: Option<&Path>, scan: &ScanResult) -> Vec<PathBuf> {
+    match root {
+        Some(root) if copies_originals(opts, scan) => scan
+            .entries
+            .iter()
+            .map(|e| root.join(&e.rel_path))
+            .collect(),
+        _ => Vec::new(),
+    }
+}
+
+/// macOS 預設不分大小寫，比對路徑時一律轉小寫。
+fn path_key(p: &Path) -> String {
+    p.to_string_lossy().to_lowercase()
+}
+
+/// 這次要轉的圖，與每張還缺的格式。
+struct Plan<'a> {
+    todo: Vec<(&'a Entry, Vec<Format>)>,
+    /// 每種格式都已轉過、整張跳過的圖片數。
+    skipped: usize,
+}
+
+/// `run` 與 `preflight` 共用：開了「跳過已轉過」時，輸出已存在、同批會複製過去，
+/// 或原圖旁已有同名輸出的格式不再轉；全部格式都有的整張跳過。
+fn plan_converts<'a>(
+    opts: &JobOptions,
+    root: Option<&Path>,
+    scan: &'a ScanResult,
+    formats: &[Format],
+) -> Plan<'a> {
+    let copied: std::collections::HashSet<String> = copy_targets(opts, root, scan)
+        .iter()
+        .map(|p| path_key(p))
+        .collect();
+    let mut plan = Plan {
+        todo: Vec::new(),
+        skipped: 0,
+    };
+    for e in scan.entries.iter().filter(|e| e.action == Action::Convert) {
+        let need: Vec<Format> = formats
+            .iter()
+            .copied()
+            .filter(|&f| {
+                if !opts.skip_converted {
+                    return true;
+                }
+                let dest = output_path(opts, root, e, f);
+                let done = e.existing_outputs.iter().any(|x| x == f.ext())
+                    || dest.exists()
+                    || copied.contains(&path_key(&dest));
+                !done
+            })
+            .collect();
+        if need.is_empty() {
+            plan.skipped += 1;
+        } else {
+            plan.todo.push((e, need));
+        }
+    }
+    plan
 }
 
 fn normalized_formats(opts: &JobOptions) -> Result<Vec<Format>, String> {
@@ -315,6 +388,8 @@ fn canon_lenient(p: &Path) -> PathBuf {
 pub struct Preflight {
     pub convert_count: usize,
     pub convert_bytes: u64,
+    /// 每種格式都已轉過、這次跳過的圖片數。
+    pub skipped_count: usize,
     /// 複製模式才有：要複製到目標的檔案（含會轉檔的原圖）。
     pub copy_count: usize,
     pub copy_bytes: u64,
@@ -342,41 +417,39 @@ pub fn preflight(opts: &JobOptions) -> Result<Preflight, String> {
     let sources: Vec<PathBuf> = opts.sources.iter().map(PathBuf::from).collect();
     let scan = scanner::scan(&sources)?;
     let out_root = plan_output_root(opts, &scan)?;
-    let converts: Vec<&Entry> = scan
-        .entries
-        .iter()
-        .filter(|e| e.action == Action::Convert)
-        .collect();
-    if converts.is_empty() {
-        return Err("沒有可轉檔的圖片".into());
+    let plan = plan_converts(opts, out_root.as_deref(), &scan, &formats);
+    if plan.todo.is_empty() {
+        return Err(if plan.skipped > 0 {
+            format!("{} 張圖片都已轉過，沒有需要轉檔的圖片", plan.skipped)
+        } else {
+            "沒有可轉檔的圖片".into()
+        });
     }
 
-    let mut targets: Vec<PathBuf> = Vec::new();
-    let (mut copy_count, mut copy_bytes) = (0, 0);
-    if let (Some(root), Mode::Copy, SourceKind::Folder) = (&out_root, opts.mode, scan.kind) {
-        for e in &scan.entries {
-            targets.push(root.join(&e.rel_path));
-            copy_count += 1;
-            copy_bytes += e.size;
-        }
-    }
-    // 同一批複製過去的檔案也會被輸出蓋掉（依格式分資料夾、來源本身就有 webp/ 時）。
-    // macOS 預設不分大小寫，比對時一律轉小寫
-    let key = |p: &Path| p.to_string_lossy().to_lowercase();
-    let copied: std::collections::HashSet<String> = targets.iter().map(|p| key(p)).collect();
+    let targets = copy_targets(opts, out_root.as_deref(), &scan);
+    let (copy_count, copy_bytes) = if copies_originals(opts, &scan) {
+        (
+            scan.entries.len(),
+            scan.entries.iter().map(|e| e.size).sum(),
+        )
+    } else {
+        (0, 0)
+    };
+    // 同一批複製過去的檔案也會被輸出蓋掉（關閉「跳過已轉過」時）
+    let copied: std::collections::HashSet<String> = targets.iter().map(|p| path_key(p)).collect();
     let mut existing: Vec<&PathBuf> = targets.iter().filter(|p| p.exists()).collect();
-    let outputs: Vec<PathBuf> = converts
+    let outputs: Vec<PathBuf> = plan
+        .todo
         .iter()
-        .flat_map(|e| {
-            formats
-                .iter()
+        .flat_map(|(e, fs)| {
+            fs.iter()
                 .map(|&f| output_path(opts, out_root.as_deref(), e, f))
         })
         .collect();
     existing.extend(
         outputs
             .iter()
-            .filter(|p| p.exists() || copied.contains(&key(p))),
+            .filter(|p| p.exists() || copied.contains(&path_key(p))),
     );
     let show = |p: &Path| match &out_root {
         Some(root) => p
@@ -388,11 +461,12 @@ pub fn preflight(opts: &JobOptions) -> Result<Preflight, String> {
     };
 
     Ok(Preflight {
-        convert_count: converts.len(),
-        convert_bytes: converts.iter().map(|e| e.size).sum(),
+        convert_count: plan.todo.len(),
+        convert_bytes: plan.todo.iter().map(|(e, _)| e.size).sum(),
+        skipped_count: plan.skipped,
         copy_count,
         copy_bytes,
-        output_count: converts.len() * formats.len(),
+        output_count: outputs.len(),
         target_exists: opts.mode == Mode::Copy && out_root.as_ref().is_some_and(|r| r.exists()),
         overwrite_count: existing.len(),
         overwrite_samples: existing
@@ -402,7 +476,7 @@ pub fn preflight(opts: &JobOptions) -> Result<Preflight, String> {
             .collect(),
         clash_groups: scan.clash_groups.clone(),
         delete_count: if opts.mode == Mode::InPlace && opts.delete_original {
-            converts.len()
+            plan.todo.len()
         } else {
             0
         },
@@ -411,12 +485,7 @@ pub fn preflight(opts: &JobOptions) -> Result<Preflight, String> {
     })
 }
 
-fn output_path(
-    opts: &JobOptions,
-    root: Option<&Path>,
-    e: &Entry,
-    format: Format,
-) -> PathBuf {
+fn output_path(opts: &JobOptions, root: Option<&Path>, e: &Entry, format: Format) -> PathBuf {
     let rel = format!(
         "{}.{}",
         e.output_base.as_deref().unwrap_or_default(),
@@ -442,7 +511,6 @@ fn output_path(
 /// 單次工作內不變的參數，傳給每張圖的處理函式。
 struct Ctx<'a> {
     opts: &'a JobOptions,
-    formats: &'a [Format],
     avif_threads: usize,
     cancel: &'a AtomicBool,
     emit: &'a (dyn Fn(ProgressEvent) + Sync),
@@ -454,8 +522,8 @@ impl Ctx<'_> {
     }
 }
 
-/// 處理一張圖的所有格式。取消時只回傳已完成的格式（可能為空，空的不算進報告）。
-fn convert_one(ctx: &Ctx, root: Option<&Path>, e: &Entry) -> Vec<FileResult> {
+/// 處理一張圖的指定格式（已轉過的格式不在其中）。取消時只回傳已完成的格式（可能為空，空的不算進報告）。
+fn convert_one(ctx: &Ctx, root: Option<&Path>, e: &Entry, formats: &[Format]) -> Vec<FileResult> {
     let blank = |format| FileResult {
         path: e.rel_path.clone(),
         format,
@@ -472,8 +540,7 @@ fn convert_one(ctx: &Ctx, root: Option<&Path>, e: &Entry) -> Vec<FileResult> {
     let src = match source::load(&e.abs_path) {
         Ok(s) => s,
         Err(err) => {
-            return ctx
-                .formats
+            return formats
                 .iter()
                 .map(|&f| FileResult {
                     error: Some(err.clone()),
@@ -484,7 +551,7 @@ fn convert_one(ctx: &Ctx, root: Option<&Path>, e: &Entry) -> Vec<FileResult> {
     };
 
     let mut results = Vec::new();
-    for &format in ctx.formats {
+    for &format in formats {
         let Some(selection) = select_format(ctx, e, &src, format) else {
             return results; // 取消
         };
@@ -667,6 +734,7 @@ mod tests {
             when_larger: WhenLarger::ForceOutput,
             output_formats: vec![Format::Webp],
             avif_strategy: avif::AvifStrategy::Fixed,
+            skip_converted: true,
         }
     }
 
@@ -752,6 +820,7 @@ mod tests {
         assert!(root.join("x.png").exists() && root.join("x.webp").exists());
 
         o.delete_original = true;
+        o.skip_converted = false; // 上一輪已產生 x.webp
         collect(&o, &AtomicBool::new(false));
         assert!(!root.join("x.png").exists() && root.join("x.webp").exists());
         std::fs::remove_dir_all(root).unwrap();
@@ -945,9 +1014,13 @@ mod tests {
         assert!(!target.join("a/logo.png").exists());
         assert!(!root.join("src/a/logo.webp").exists());
 
+        o.skip_converted = false;
         let pf = preflight(&o).unwrap();
         assert_eq!(pf.copy_count, 0);
-        assert_eq!(pf.output_root.as_deref(), Some(target.to_string_lossy().as_ref()));
+        assert_eq!(
+            pf.output_root.as_deref(),
+            Some(target.to_string_lossy().as_ref())
+        );
         assert_eq!(pf.overwrite_count, 2);
         std::fs::remove_dir_all(root).unwrap();
     }
@@ -1069,8 +1142,9 @@ mod tests {
         let root = tmpdir("pre-overwrite");
         let (src, dst) = (root.join("src"), root.join("dst"));
         write_png(&src.join("sub/a.png"), 8, 8);
-        let o = opts(&src, Some(&dst), Mode::Copy);
+        let mut o = opts(&src, Some(&dst), Mode::Copy);
         collect(&o, &AtomicBool::new(false));
+        o.skip_converted = false;
         let p = preflight(&o).unwrap();
         assert!(p.target_exists);
         // 複製過去的原圖與上次的輸出都在
@@ -1092,6 +1166,7 @@ mod tests {
         std::fs::write(src.join("webp/a.webp"), b"x").unwrap();
         let mut o = opts(&src, Some(&dst), Mode::Copy);
         o.output_layout = Layout::PerFormatFolder;
+        o.skip_converted = false;
         let p = preflight(&o).unwrap();
         assert_eq!(p.overwrite_count, 1, "{p:?}");
         assert_eq!(p.overwrite_samples, ["webp/a.webp"]);
@@ -1110,6 +1185,95 @@ mod tests {
         assert_eq!(p.delete_count, 2);
         assert_eq!(p.copy_count, 0);
         assert!(root.join("a.png").exists());
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    fn started(ev: &[ProgressEvent]) -> (usize, usize) {
+        match ev.first() {
+            Some(ProgressEvent::JobStarted { total, skipped, .. }) => (*total, *skipped),
+            other => panic!("第一個事件不是 JobStarted：{other:?}"),
+        }
+    }
+
+    #[test]
+    fn second_run_skips_converted_images() {
+        let root = tmpdir("skip-again");
+        write_png(&root.join("a.png"), 8, 8);
+        write_png(&root.join("sub/b.png"), 8, 8);
+        let o = opts(&root, None, Mode::InPlace);
+        assert_eq!(started(&collect(&o, &AtomicBool::new(false))), (2, 0));
+
+        write_png(&root.join("c.png"), 8, 8);
+        let ev = collect(&o, &AtomicBool::new(false));
+        assert_eq!(started(&ev), (1, 2), "只轉新加入的 c.png");
+        let res = results(&ev);
+        assert_eq!(res.len(), 1);
+        assert_eq!(res[0].path, "c.png");
+        let p = preflight(&o).unwrap_err();
+        assert!(p.contains("3 張圖片都已轉過"), "{p}");
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn skip_only_formats_already_converted() {
+        // a.webp 已在，選 WebP + AVIF 時只補 AVIF
+        let root = tmpdir("skip-partial");
+        write_png(&root.join("a.png"), 8, 8);
+        std::fs::write(root.join("a.webp"), b"old").unwrap();
+        let mut o = opts(&root, None, Mode::InPlace);
+        o.output_formats = vec![Format::Webp, Format::Avif];
+        let p = preflight(&o).unwrap();
+        assert_eq!(
+            (p.convert_count, p.skipped_count, p.output_count),
+            (1, 0, 1)
+        );
+        assert_eq!(p.overwrite_count, 0);
+        let res = results(&collect(&o, &AtomicBool::new(false)));
+        assert_eq!(res.len(), 1);
+        assert_eq!(res[0].format, Format::Avif);
+        assert_eq!(
+            std::fs::read(root.join("a.webp")).unwrap(),
+            b"old",
+            "不覆寫既有輸出"
+        );
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn copy_mode_skips_images_with_output_in_source_or_target() {
+        let root = tmpdir("skip-copy");
+        let (src, dst) = (root.join("src"), root.join("dst"));
+        write_png(&src.join("a.png"), 8, 8); // 來源旁已有 a.webp，複製後也在目標
+        std::fs::write(src.join("a.webp"), b"old").unwrap();
+        write_png(&src.join("b.png"), 8, 8); // 目標已有上次的輸出
+        std::fs::create_dir_all(&dst).unwrap();
+        std::fs::write(dst.join("b.webp"), b"prev").unwrap();
+        write_png(&src.join("c.png"), 8, 8);
+        let o = opts(&src, Some(&dst), Mode::Copy);
+        let ev = collect(&o, &AtomicBool::new(false));
+        assert_eq!(started(&ev), (1, 2));
+        assert_eq!(results(&ev)[0].path, "c.png");
+        assert_eq!(std::fs::read(dst.join("a.webp")).unwrap(), b"old");
+        assert_eq!(std::fs::read(dst.join("b.webp")).unwrap(), b"prev");
+        assert!(dst.join("a.png").exists() && dst.join("c.webp").exists());
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn skip_can_be_turned_off() {
+        let root = tmpdir("skip-off");
+        write_png(&root.join("a.png"), 8, 8);
+        std::fs::write(root.join("a.webp"), b"old").unwrap();
+        let mut o = opts(&root, None, Mode::InPlace);
+        o.skip_converted = false;
+        let p = preflight(&o).unwrap();
+        assert_eq!(
+            (p.convert_count, p.skipped_count, p.overwrite_count),
+            (1, 0, 1)
+        );
+        let ev = collect(&o, &AtomicBool::new(false));
+        assert_eq!(started(&ev), (1, 0));
+        assert_ne!(std::fs::read(root.join("a.webp")).unwrap(), b"old");
         std::fs::remove_dir_all(root).unwrap();
     }
 }

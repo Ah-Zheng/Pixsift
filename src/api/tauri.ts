@@ -17,6 +17,8 @@ export interface ScanEntry {
   clash: boolean;
   /** 輸出相對路徑，不含輸出副檔名；各格式在後面加 .webp／.avif */
   outputBase: string | null;
+  /** 原圖旁已有的同名輸出（webp、avif），代表轉過了 */
+  existingOutputs: string[];
 }
 
 export interface ScanResult {
@@ -40,12 +42,16 @@ export interface JobOptions {
   whenLarger: WhenLarger;
   outputFormats: OutputFormat[];
   avifStrategy: AvifStrategy;
+  /** 已轉過的格式不再轉 */
+  skipConverted: boolean;
 }
 
 /** 開始前的預檢摘要（src-tauri/src/job.rs 的 Preflight） */
 export interface Preflight {
   convertCount: number;
   convertBytes: number;
+  /** 每種格式都已轉過、這次跳過的圖片數 */
+  skippedCount: number;
   copyCount: number;
   copyBytes: number;
   formats: OutputFormat[];
@@ -76,7 +82,7 @@ export interface FileResult {
 }
 
 export type ProgressEvent =
-  | { kind: "jobStarted"; total: number; copyTotal: number; concurrency: number; outputRoot: string | null }
+  | { kind: "jobStarted"; total: number; skipped: number; copyTotal: number; concurrency: number; outputRoot: string | null }
   | { kind: "copyProgress"; done: number; total: number }
   | { kind: "fileStarted"; path: string }
   | { kind: "trialStarted"; path: string; format: OutputFormat; index: number; total: number; name: string }

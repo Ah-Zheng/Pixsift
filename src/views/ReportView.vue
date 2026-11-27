@@ -235,6 +235,7 @@ const revealTarget = computed(() => written.value[0]?.outputPath ?? run.outputRo
         <div><dt>成功</dt><dd>{{ count("ok") }}</dd></div>
         <div><dt>體積變大</dt><dd style="color: var(--warn)">{{ count("larger") }}</dd></div>
         <div><dt>失敗</dt><dd style="color: var(--danger)">{{ count("failed") }}</dd></div>
+        <div v-if="run.skipped"><dt>已轉過跳過</dt><dd>{{ run.skipped }}</dd></div>
       </dl>
     </section>
 

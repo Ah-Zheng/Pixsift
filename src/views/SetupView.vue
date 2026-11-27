@@ -12,7 +12,7 @@ import { formatSize } from "../utils/format";
 import { shortPath } from "../utils/path";
 
 const store = useJobStore();
-const { scan, mode, target, webp, avif, layout, deleteOriginal, concurrency, whenLarger, avifMode, avifMin, avifMax } = storeToRefs(store);
+const { scan, mode, target, webp, avif, layout, deleteOriginal, concurrency, whenLarger, avifMode, avifMin, avifMax, skipConverted } = storeToRefs(store);
 
 const isFiles = computed(() => scan.value?.kind === "files");
 const modeOptions = computed(() => [
@@ -64,20 +64,21 @@ function toggle(id: string) {
   collapsed.value = next;
 }
 const typeLabel = (ext: string) => (ext === "jpeg" ? "JPG" : ext.toUpperCase());
-const willProcess = (e: ScanEntry) => e.action === "convert";
+const willProcess = (e: ScanEntry) => e.action === "convert" && !store.isConverted(e);
 
 const rows = computed(() =>
   flatten(tree.value, collapsed.value).map(({ node, depth, open }) => {
     if (node.children) {
       const items = leaves(node);
       const conv = items.filter(willProcess).length;
+      const done = items.filter(store.isConverted).length;
       const clash = items.some((e) => e.clash);
-      const other = mode.value === "copy" ? "只複製" : "不處理";
+      const other = done ? `${done} 張已轉過` : mode.value === "copy" ? "只複製" : "不處理";
       return {
         id: node.id, folder: true, open, absPath: null, name: node.name, indent: depth * 18,
         type: `${items.length} 個檔案`,
         size: formatSize(items.reduce((s, e) => s + e.size, 0)),
-        action: conv === 0 ? other : `${conv} 張轉檔${clash ? "，含撞名" : ""}`,
+        action: conv === 0 ? other : `${conv} 張轉檔${done ? `，${done} 張已轉過` : ""}${clash ? "，含撞名" : ""}`,
         tone: clash ? "clash" : conv === 0 ? "muted" : "",
       };
     }
@@ -85,7 +86,7 @@ const rows = computed(() =>
     return {
       id: node.id, folder: false, open, absPath: e.absPath, name: node.name, indent: depth * 18 + 20,
       type: typeLabel(e.ext), size: formatSize(e.size),
-      action: !willProcess(e) ? (mode.value === "copy" ? "只複製" : "不處理") : e.clash ? `轉檔（撞名 → ${outName(e.outputBase!)}）` : "轉檔",
+      action: store.isConverted(e) ? "已轉過，跳過" : !willProcess(e) ? (mode.value === "copy" ? "只複製" : "不處理") : e.clash ? `轉檔（撞名 → ${outName(e.outputBase!)}）` : "轉檔",
       tone: !willProcess(e) ? "muted" : e.clash ? "clash" : "",
     };
   }),
@@ -241,6 +242,13 @@ const trialOrder = "無損(PNG) → q90 → q95 → q100 → q85 → q80 → 近
           <details class="sep" style="padding-top: 12px">
             <summary style="cursor: pointer; font-weight: 600; min-height: 24px">進階設定</summary>
             <div class="advanced">
+              <label class="opt-check">
+                <input v-model="skipConverted" type="checkbox" />
+                <span class="switch-text">
+                  <span>跳過已轉過的圖</span>
+                  <span class="desc">輸出位置或原圖旁已有同名 WebP／AVIF 的格式不再轉，也不會覆寫；關閉可重新轉檔</span>
+                </span>
+              </label>
               <label class="field-label col">同時處理張數<input v-model.number="concurrency" class="input" type="number" min="1" max="64" /></label>
               <label class="field-label col">比原圖大時
                 <select v-model="whenLarger" class="input" style="padding: 0 6px">
@@ -281,7 +289,8 @@ const trialOrder = "無損(PNG) → q90 → q95 → q100 → q85 → q80 → 近
     <footer class="statusbar">
       <template v-if="scan">
         <span>找到 <strong>{{ scan.total }}</strong> 張</span>
-        <span>會轉檔 <strong>{{ scan.convertible }}</strong></span>
+        <span>會轉檔 <strong>{{ scan.convertible - store.convertedCount }}</strong></span>
+        <span v-if="store.convertedCount">已轉過 <strong>{{ store.convertedCount }}</strong></span>
         <span v-if="scan.copyOnly">{{ mode === "copy" ? "只複製" : "不處理" }} <strong>{{ scan.copyOnly }}</strong></span>
         <span>共 <strong>{{ formatSize(scan.bytes) }}</strong></span>
       </template>
@@ -322,6 +331,8 @@ const trialOrder = "無損(PNG) → q90 → q95 → q100 → q85 → q80 → 近
 .inplace strong { color: var(--danger-text); }
 .check { display: flex; align-items: flex-start; gap: 8px; color: var(--danger-ink); cursor: pointer; }
 .check input { width: 16px; height: 16px; margin: 1px 0 0; accent-color: var(--danger); }
+.opt-check { display: flex; align-items: flex-start; gap: 8px; cursor: pointer; }
+.opt-check input { width: 16px; height: 16px; margin: 1px 0 0; flex: none; }
 .switch-row { display: flex; align-items: center; gap: 12px; min-height: 44px; cursor: pointer; }
 .switch-text { flex: 1 1 0; min-width: 0; display: flex; flex-direction: column; gap: 1px; }
 .radio { display: flex; align-items: flex-start; gap: 10px; cursor: pointer; }

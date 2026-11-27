@@ -18,6 +18,7 @@ const entries: ScanEntry[] = [
   return {
     relPath, absPath: `/Users/demo/Projects/site/public/img/${relPath}`, ext, size: Math.round((kb as number) * KB), action: convert ? "convert" : "copy", clash,
     outputBase: convert ? (later ? relPath : relPath.replace(/\.[^.]+$/, "")) : null,
+    existingOutputs: [],
   } as ScanEntry;
 });
 
@@ -35,7 +36,7 @@ async function fakeJob(formats: OutputFormat[], avifSearch: boolean, send: (e: P
   canceled = false;
   const t0 = Date.now();
   const conv = entries.filter((e) => e.action === "convert");
-  send({ kind: "jobStarted", total: conv.length, copyTotal: entries.length, concurrency: 4, outputRoot: "/Users/demo/Projects/site/public/img-optimized" });
+  send({ kind: "jobStarted", total: conv.length, skipped: 0, copyTotal: entries.length, concurrency: 4, outputRoot: "/Users/demo/Projects/site/public/img-optimized" });
   for (let i = 1; i <= entries.length; i++) { send({ kind: "copyProgress", done: i, total: entries.length }); await sleep(40); }
   const trials = ["lossless", "lossy_90", "lossy_95", "lossy_100"];
   for (const e of conv) {
@@ -80,7 +81,7 @@ export function installMockBackend() {
         const conv = entries.filter((e) => e.action === "convert");
         const copy = o.mode === "copy";
         return {
-          convertCount: conv.length, convertBytes: conv.reduce((s, e) => s + e.size, 0),
+          convertCount: conv.length, convertBytes: conv.reduce((s, e) => s + e.size, 0), skippedCount: 0,
           copyCount: copy ? entries.length : 0, copyBytes: copy ? scan.bytes : 0,
           formats: o.outputFormats, outputCount: conv.length * o.outputFormats.length,
           outputRoot: copy ? o.target : scan.root,

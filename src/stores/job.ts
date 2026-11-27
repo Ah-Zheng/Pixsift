@@ -1,6 +1,6 @@
 import { defineStore } from "pinia";
 import { computed, reactive, ref } from "vue";
-import { api, type FileResult, type JobOptions, type Layout, type Mode, type AvifStrategy, type OutputFormat, type Preflight, type ProgressEvent, type ScanResult, type WhenLarger } from "../api/tauri";
+import { api, type FileResult, type JobOptions, type Layout, type Mode, type AvifStrategy, type OutputFormat, type Preflight, type ProgressEvent, type ScanEntry, type ScanResult, type WhenLarger } from "../api/tauri";
 
 export type Step = "setup" | "progress" | "report";
 
@@ -16,6 +16,8 @@ function emptyRun() {
   return {
     id: null as number | null,
     total: 0,
+    /** 已轉過而整張跳過的張數 */
+    skipped: 0,
     copyTotal: 0,
     copyDone: 0,
     concurrency: 0,
@@ -55,6 +57,7 @@ export const useJobStore = defineStore("job", () => {
   /** 品質搜尋的範圍，預設 50 到 95（每 5 一級，每張最多編碼 4 次） */
   const avifMin = ref(50);
   const avifMax = ref(95);
+  const skipConverted = ref(true);
 
   api.cpuCount().then((n) => (concurrency.value = n)).catch(() => {});
 
@@ -108,6 +111,10 @@ export const useJobStore = defineStore("job", () => {
 
   const formats = computed<OutputFormat[]>(() => [webp.value && "webp", avif.value && "avif"].filter((f): f is OutputFormat => !!f));
   const noFormat = computed(() => formats.value.length === 0);
+  /** 原圖旁已有每種選取格式的輸出、會整張跳過（複製到目標時，目標裡已有的要到預檢才算得出來） */
+  const isConverted = (e: ScanEntry) =>
+    skipConverted.value && e.action === "convert" && formats.value.length > 0 && formats.value.every((f) => e.existingOutputs.includes(f));
+  const convertedCount = computed(() => scan.value?.entries.filter(isConverted).length ?? 0);
   const formatLabel = computed(() => [webp.value && "WebP", avif.value && "AVIF"].filter(Boolean).join(" + "));
   const avifRangeError = computed<string | null>(() => {
     if (!avif.value || avifMode.value !== "search") return null;
@@ -120,6 +127,7 @@ export const useJobStore = defineStore("job", () => {
     if (!scan.value) return "請先選擇來源";
     if (scan.value.convertible === 0) return "沒有可轉檔的圖片";
     if (noFormat.value) return "請至少開啟一種輸出格式";
+    if (convertedCount.value === scan.value.convertible) return "圖片都已轉過；要重新轉請關閉「跳過已轉過的圖」";
     if (avifRangeError.value) return avifRangeError.value;
     if (mode.value === "copy" && !target.value.trim()) return "請選擇目標資料夾";
     return null;
@@ -131,7 +139,7 @@ export const useJobStore = defineStore("job", () => {
   function onEvent(e: ProgressEvent) {
     switch (e.kind) {
       case "jobStarted":
-        Object.assign(run, { total: e.total, copyTotal: e.copyTotal, concurrency: e.concurrency, outputRoot: e.outputRoot });
+        Object.assign(run, { total: e.total, skipped: e.skipped, copyTotal: e.copyTotal, concurrency: e.concurrency, outputRoot: e.outputRoot });
         break;
       case "copyProgress":
         run.copyDone = e.done;
@@ -169,6 +177,7 @@ export const useJobStore = defineStore("job", () => {
       whenLarger: whenLarger.value,
       outputFormats: formats.value,
       avifStrategy: avifMode.value === "search" ? { kind: "search", minQuality: avifMin.value, maxQuality: avifMax.value } : { kind: "fixed" },
+      skipConverted: skipConverted.value,
     };
   }
 
@@ -219,17 +228,17 @@ export const useJobStore = defineStore("job", () => {
     if (run.id !== null) await sendCancel(run.id);
   }
 
-  /** 再轉一批：回設定頁並重新掃描（輸出檔已改變資料夾內容）。 */
-  async function restart() {
+  /** 再轉一批：回設定頁並清掉來源，其他設定保留。 */
+  function restart() {
     Object.assign(run, emptyRun());
+    clearSources();
     step.value = "setup";
-    if (sources.value.length) await setSources(sources.value);
   }
 
   return {
     step, sources, scan, scanning, scanError, mode, target, webp, avif, layout, deleteOriginal, concurrency, whenLarger,
-    avifMode, avifMin, avifMax, avifRangeError,
-    formats, noFormat, formatLabel, startBlocker, run, preflight,
+    avifMode, avifMin, avifMax, avifRangeError, skipConverted,
+    formats, isConverted, convertedCount, noFormat, formatLabel, startBlocker, run, preflight,
     setSources, clearSources, removeFile, requestStart, closePreflight, start, cancel, restart,
   };
 });

@@ -42,6 +42,8 @@ pub struct Entry {
     /// 輸出的相對路徑，不含輸出副檔名（僅轉檔項目），例如 `img/a` 或撞名時的 `img/a.png`。
     /// 各格式在後面加 `.webp`、`.avif`，兩種格式的檔名因此永遠成對。
     pub output_base: Option<String>,
+    /// 原圖旁已有的同名輸出（`webp`、`avif`），代表這張圖轉過了；僅轉檔項目。
+    pub existing_outputs: Vec<String>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -172,14 +174,16 @@ fn new_entry(rel_path: String, abs_path: PathBuf, ext: String, size: u64) -> Ent
         action,
         clash: false,
         output_base: None,
+        existing_outputs: Vec::new(),
     }
 }
 
-/// 輸出格式的副檔名；來源已有同名的這些檔案時算撞名。
+/// 輸出格式的副檔名；原圖旁已有同名的這些檔案時，視為已轉過。
 const OUTPUT_EXTS: &[&str] = &["webp", "avif"];
 
-/// 決定輸出檔名。同一資料夾內「去掉副檔名後同名」的轉檔項目，或已存在同名 .webp／.avif 時，
+/// 決定輸出檔名。同一資料夾內「去掉副檔名後同名」的轉檔項目，
 /// 第一個用 `name`，其餘改用 `name.原副檔名`（之後再加輸出副檔名）。
+/// 原圖旁已有的同名 .webp／.avif 不算撞名：那是這張圖之前的輸出，記在 `existing_outputs`。
 fn finish(kind: SourceKind, root: Option<String>, mut entries: Vec<Entry>) -> ScanResult {
     // key：(輸出所在資料夾, 去副檔名後的檔名)；單一檔案模式以實際父資料夾區分。
     let key_of = |e: &Entry| -> (String, String) {
@@ -205,32 +209,15 @@ fn finish(kind: SourceKind, root: Option<String>, mut entries: Vec<Entry>) -> Sc
     };
 
     let mut groups: BTreeMap<(String, String), Vec<usize>> = BTreeMap::new();
-    let mut existing = HashSet::new();
     for (i, e) in entries.iter().enumerate() {
-        match e.action {
-            Action::Convert => groups.entry(key_of(e)).or_default().push(i),
-            Action::Copy if OUTPUT_EXTS.contains(&e.ext.as_str()) => {
-                existing.insert(key_of(e));
-            }
-            Action::Copy => {}
-        }
-    }
-    // 單一檔案模式：旁邊已有同名的輸出檔也算撞名
-    if kind == SourceKind::Files {
-        for e in &entries {
-            if OUTPUT_EXTS
-                .iter()
-                .any(|x| e.abs_path.with_extension(x).exists())
-            {
-                existing.insert(key_of(e));
-            }
+        if e.action == Action::Convert {
+            groups.entry(key_of(e)).or_default().push(i);
         }
     }
 
     let mut clash_groups = Vec::new();
-    for (key, idxs) in &groups {
-        let taken = existing.contains(key);
-        let clash = taken || idxs.len() > 1;
+    for idxs in groups.values() {
+        let clash = idxs.len() > 1;
         if clash {
             let first = &entries[idxs[0]].rel_path;
             clash_groups.push(
@@ -243,9 +230,8 @@ fn finish(kind: SourceKind, root: Option<String>, mut entries: Vec<Entry>) -> Sc
         }
         for (n, &i) in idxs.iter().enumerate() {
             let e = &mut entries[i];
-            let keep_short = n == 0 && !taken;
             e.clash = clash;
-            let base = if keep_short {
+            let base = if n == 0 {
                 e.rel_path
                     .rsplit_once('.')
                     .map(|(s, _)| s.to_string())
@@ -253,6 +239,12 @@ fn finish(kind: SourceKind, root: Option<String>, mut entries: Vec<Entry>) -> Sc
             } else {
                 e.rel_path.clone()
             };
+            let name = base.rsplit('/').next().unwrap_or(&base);
+            e.existing_outputs = OUTPUT_EXTS
+                .iter()
+                .filter(|x| e.abs_path.with_file_name(format!("{name}.{x}")).exists())
+                .map(|x| x.to_string())
+                .collect();
             e.output_base = Some(base);
         }
     }
@@ -354,31 +346,51 @@ mod tests {
         fs::remove_dir_all(d).unwrap();
     }
 
+    fn existing(r: &ScanResult, rel: &str) -> Vec<String> {
+        r.entries
+            .iter()
+            .find(|e| e.rel_path == rel)
+            .map(|e| e.existing_outputs.clone())
+            .unwrap_or_default()
+    }
+
     #[test]
-    fn existing_webp_counts_as_clash() {
+    fn existing_outputs_mark_converted_not_clash() {
         let d = tmpdir("existing");
-        touch(&d, "a.png");
-        touch(&d, "a.webp");
+        for f in ["a.png", "a.webp", "b.png", "b.avif", "b.webp", "c.jpg"] {
+            touch(&d, f);
+        }
         let r = scan_folder(&d).unwrap();
-        assert_eq!(out(&r, "a.png").as_deref(), Some("a.png.webp"));
+        assert_eq!(
+            out(&r, "a.png").as_deref(),
+            Some("a.webp"),
+            "既有輸出不算撞名"
+        );
+        assert_eq!(existing(&r, "a.png"), ["webp"]);
+        assert_eq!(existing(&r, "b.png"), ["webp", "avif"]);
+        assert!(existing(&r, "c.jpg").is_empty());
+        assert!(r.clash_groups.is_empty());
+        fs::remove_dir_all(d).unwrap();
+
+        let d = tmpdir("existing-files");
+        touch(&d, "c.jpg");
+        touch(&d, "c.avif");
+        let r = scan(&[d.join("c.jpg")]).unwrap();
+        assert_eq!(out(&r, "c.jpg").as_deref(), Some("c.webp"));
+        assert_eq!(existing(&r, "c.jpg"), ["avif"]);
         fs::remove_dir_all(d).unwrap();
     }
 
     #[test]
-    fn existing_avif_counts_as_clash() {
-        // 複製模式會把既有的 b.avif 帶過去，b.png 若輸出 b.avif 會蓋掉它
-        let d = tmpdir("existing-avif");
-        touch(&d, "b.png");
-        touch(&d, "b.avif");
+    fn existing_output_of_renamed_clash_uses_long_name() {
+        // close.jpg 佔走 close.webp，close.png 的輸出是 close.png.webp
+        let d = tmpdir("existing-clash");
+        for f in ["close.jpg", "close.png", "close.png.webp"] {
+            touch(&d, f);
+        }
         let r = scan_folder(&d).unwrap();
-        assert_eq!(out(&r, "b.png").as_deref(), Some("b.png.webp"));
-        fs::remove_dir_all(d).unwrap();
-
-        let d = tmpdir("existing-avif-files");
-        touch(&d, "c.jpg");
-        touch(&d, "c.avif");
-        let r = scan(&[d.join("c.jpg")]).unwrap();
-        assert_eq!(out(&r, "c.jpg").as_deref(), Some("c.jpg.webp"));
+        assert!(existing(&r, "close.jpg").is_empty());
+        assert_eq!(existing(&r, "close.png"), ["webp"]);
         fs::remove_dir_all(d).unwrap();
     }
 

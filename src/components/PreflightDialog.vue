@@ -55,6 +55,10 @@ const startLabel = computed(() => {
           <dt>轉檔</dt>
           <dd><strong>{{ r.convertCount }}</strong> 張（{{ formatSize(r.convertBytes) }}）→ 產生 <strong>{{ r.outputCount }}</strong> 個 {{ formatsLabel }} 檔</dd>
         </div>
+        <div v-if="r.skippedCount">
+          <dt>跳過</dt>
+          <dd><strong>{{ r.skippedCount }}</strong> 張已轉過</dd>
+        </div>
         <div v-if="r.copyCount">
           <dt>複製</dt>
           <dd><strong>{{ r.copyCount }}</strong> 個檔案（{{ formatSize(r.copyBytes) }}），保留目錄結構</dd>
