@@ -67,7 +67,7 @@ const rows = computed(() =>
       const clash = items.some((e) => e.clash);
       const other = mode.value === "copy" ? "只複製" : "不處理";
       return {
-        id: node.id, folder: true, open, name: node.name, indent: depth * 18,
+        id: node.id, folder: true, open, absPath: null, name: node.name, indent: depth * 18,
         type: `${items.length} 個檔案`,
         size: formatSize(items.reduce((s, e) => s + e.size, 0)),
         action: conv === 0 ? other : `${conv} 張轉檔${clash ? "，含撞名" : ""}`,
@@ -76,7 +76,7 @@ const rows = computed(() =>
     }
     const e = node.item!;
     return {
-      id: node.id, folder: false, open, name: node.name, indent: depth * 18 + 20,
+      id: node.id, folder: false, open, absPath: e.absPath, name: node.name, indent: depth * 18 + 20,
       type: typeLabel(e.ext), size: formatSize(e.size),
       action: !willProcess(e) ? (mode.value === "copy" ? "只複製" : "不處理") : e.clash ? `轉檔（撞名 → ${outName(e.outputBase!)}）` : "轉檔",
       tone: !willProcess(e) ? "muted" : e.clash ? "clash" : "",
@@ -117,6 +117,7 @@ const trialOrder = "無損(PNG) → q90 → q95 → q100 → q85 → q80 → 近
       <span v-else style="color: var(--text-2)">尚未選擇</span>
       <button type="button" class="btn" :disabled="store.scanning" @click="pickFolder">{{ scan ? "更換…" : "選擇資料夾…" }}</button>
       <button type="button" class="btn" :disabled="store.scanning" @click="pickImages">選擇圖片…</button>
+      <button v-if="scan" type="button" class="btn" @click="store.clearSources()">清除</button>
       <span class="hint">把資料夾或圖片拖進視窗也可以；拖入圖片會切換為「單一檔案」模式</span>
     </div>
 
@@ -135,6 +136,7 @@ const trialOrder = "無損(PNG) → q90 → q95 → q100 → q85 → q80 → 近
                   <th scope="col">類型</th>
                   <th scope="col" class="num">大小</th>
                   <th scope="col">處理</th>
+                  <th v-if="isFiles" scope="col" class="rm-col"><span class="sr-only">移除</span></th>
                 </tr>
               </thead>
               <tbody>
@@ -148,6 +150,11 @@ const trialOrder = "無損(PNG) → q90 → q95 → q100 → q85 → q80 → 近
                   <td style="color: var(--text-2)">{{ r.type }}</td>
                   <td class="num">{{ r.size }}</td>
                   <td :class="'tone-' + r.tone">{{ r.action }}</td>
+                  <td v-if="isFiles" class="rm-col">
+                    <button v-if="r.absPath" type="button" class="rm" :disabled="store.scanning" :aria-label="`移除 ${r.name}`" title="從清單移除" @click="store.removeFile(r.absPath)">
+                      <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" aria-hidden="true"><path d="M6 6l12 12M18 6L6 18" /></svg>
+                    </button>
+                  </td>
                 </tr>
               </tbody>
             </table>
@@ -284,6 +291,10 @@ const trialOrder = "無損(PNG) → q90 → q95 → q100 → q85 → q80 → 近
 .list-tools { flex: none; display: flex; align-items: center; gap: 8px; padding: 6px 16px; background: var(--toolbar); border-bottom: 1px solid var(--line); }
 .scroll { flex: 1 1 0; min-height: 0; overflow: auto; }
 .name { display: flex; align-items: center; }
+.rm-col { width: 36px; padding-left: 0; padding-right: 8px; text-align: right; }
+.rm { display: inline-flex; align-items: center; justify-content: center; width: 24px; height: 24px; border: 0; border-radius: 6px; background: none; color: var(--text-2); cursor: pointer; }
+.rm:hover:not(:disabled) { background: var(--line); color: var(--danger); }
+.rm:disabled { cursor: default; opacity: .4; }
 .tone-clash { color: var(--warn); }
 .tone-muted { color: var(--text-2); }
 .clash { flex: none; padding: 10px 16px; background: var(--warn-bg); border-top: 1px solid var(--warn-line); color: var(--warn-ink); font-size: 12.5px; }

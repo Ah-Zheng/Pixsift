@@ -10,6 +10,7 @@ export type AvifStrategy = { kind: "fixed" } | { kind: "search"; minQuality: num
 
 export interface ScanEntry {
   relPath: string;
+  absPath: string;
   ext: string;
   size: number;
   action: "convert" | "copy";

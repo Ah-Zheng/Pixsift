@@ -31,7 +31,7 @@ pub enum SourceKind {
 pub struct Entry {
     /// 相對路徑（`/` 分隔）。單一檔案模式為檔名。
     pub rel_path: String,
-    #[serde(skip)]
+    /// 絕對路徑：單一檔案模式時，前端用它從來源清單移除單張圖。
     pub abs_path: PathBuf,
     /// 小寫副檔名。
     pub ext: String,

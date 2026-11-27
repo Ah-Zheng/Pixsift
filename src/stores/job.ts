@@ -84,6 +84,25 @@ export const useJobStore = defineStore("job", () => {
     }
   }
 
+  /** 清掉目前的來源，回到「尚未選擇」；掃描中的結果也一併作廢 */
+  function clearSources() {
+    scanSeq++;
+    scanning.value = false;
+    scanError.value = null;
+    sources.value = [];
+    scan.value = null;
+    if (mode.value === "files") mode.value = "copy";
+  }
+
+  /** 單一檔案模式：從清單移除一張圖並重新掃描（撞名要重算）；移光就清除來源 */
+  async function removeFile(absPath: string) {
+    if (scan.value?.kind !== "files" || scanning.value) return;
+    // 用掃描結果而非 sources：sources 可能含被略過的非 PNG／JPG，只剩它們時重掃會報錯
+    const rest = scan.value.entries.map((e) => e.absPath).filter((p) => p !== absPath);
+    if (rest.length) await setSources(rest);
+    else clearSources();
+  }
+
   const formats = computed<OutputFormat[]>(() => [webp.value && "webp", avif.value && "avif"].filter((f): f is OutputFormat => !!f));
   const noFormat = computed(() => formats.value.length === 0);
   const formatLabel = computed(() => [webp.value && "WebP", avif.value && "AVIF"].filter(Boolean).join(" + "));
@@ -208,6 +227,6 @@ export const useJobStore = defineStore("job", () => {
     step, sources, scan, scanning, scanError, mode, target, webp, avif, layout, deleteOriginal, concurrency, whenLarger,
     avifMode, avifMin, avifMax, avifRangeError,
     formats, noFormat, formatLabel, startBlocker, run, preflight,
-    setSources, requestStart, closePreflight, start, cancel, restart,
+    setSources, clearSources, removeFile, requestStart, closePreflight, start, cancel, restart,
   };
 });

@@ -16,7 +16,7 @@ const entries: ScanEntry[] = [
   const clash = /hero\/banner\.|icons\/close\./.test(relPath);
   const later = relPath.endsWith("banner.png") || relPath.endsWith("close.png");
   return {
-    relPath, ext, size: Math.round((kb as number) * KB), action: convert ? "convert" : "copy", clash,
+    relPath, absPath: `/Users/demo/Projects/site/public/img/${relPath}`, ext, size: Math.round((kb as number) * KB), action: convert ? "convert" : "copy", clash,
     outputBase: convert ? (later ? relPath : relPath.replace(/\.[^.]+$/, "")) : null,
   } as ScanEntry;
 });
