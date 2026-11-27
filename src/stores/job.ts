@@ -56,24 +56,31 @@ export const useJobStore = defineStore("job", () => {
 
   api.cpuCount().then((n) => (concurrency.value = n)).catch(() => {});
 
+  /** 只採用最後一次掃描的結果：掃描中又拖入別的來源時，先送出的請求可能較晚回來 */
+  let scanSeq = 0;
+
   async function setSources(paths: string[]) {
     if (!paths.length) return;
+    const seq = ++scanSeq;
     scanning.value = true;
     scanError.value = null;
     try {
       const result = await api.scanSources(paths);
+      if (seq !== scanSeq) return;
+      // 同一個來源重新掃描（例如「再轉一批」）時保留使用者選的目標資料夾
+      const sameRoot = scan.value?.kind === "folder" && scan.value.root === result.root;
       sources.value = paths;
       scan.value = result;
       if (result.kind === "files") {
         mode.value = "files";
       } else {
         if (mode.value === "files") mode.value = "copy";
-        target.value = `${result.root}-optimized`;
+        if (!sameRoot || !target.value.trim()) target.value = `${result.root}-optimized`;
       }
     } catch (e) {
-      scanError.value = String(e);
+      if (seq === scanSeq) scanError.value = String(e);
     } finally {
-      scanning.value = false;
+      if (seq === scanSeq) scanning.value = false;
     }
   }
 
@@ -161,22 +168,33 @@ export const useJobStore = defineStore("job", () => {
   }
 
   async function start() {
-    if (startBlocker.value) return;
+    // 對話框關閉前連點，不能開出第二個工作
+    if (startBlocker.value || (step.value === "progress" && !run.done)) return;
     closePreflight();
     Object.assign(run, emptyRun(), { startedAt: Date.now() });
     const options = jobOptions();
     step.value = "progress";
     try {
       run.id = await api.startJob(options, onEvent);
+      // 還沒拿到 id 就按了取消：現在補送
+      if (run.cancelling && !run.done) await sendCancel(run.id);
     } catch (e) {
       Object.assign(run, { done: true, error: String(e) });
     }
   }
 
+  async function sendCancel(id: number) {
+    try {
+      await api.cancelJob(id);
+    } catch {
+      run.cancelling = false; // 讓使用者可以再按一次
+    }
+  }
+
   async function cancel() {
-    if (run.id === null || run.done) return;
+    if (run.done || run.cancelling) return;
     run.cancelling = true;
-    await api.cancelJob(run.id);
+    if (run.id !== null) await sendCancel(run.id);
   }
 
   /** 再轉一批：回設定頁並重新掃描（輸出檔已改變資料夾內容）。 */

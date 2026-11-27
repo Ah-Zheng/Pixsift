@@ -92,7 +92,8 @@ function deltaText(r: { origBytes: number; outBytes: number | null }) {
         <button type="button" class="btn link" @click="store.step = 'report'">看已完成部分的報告</button>
       </div>
       <div v-if="run.done && run.error" role="alert" class="banner danger done-banner">
-        <span>無法開始：{{ run.error }}</span>
+        <!-- 收到 jobStarted 之後才失敗（例如複製途中），目標資料夾可能已有部分檔案 -->
+        <span>{{ run.total || run.copyTotal ? "工作中止" : "無法開始" }}：{{ run.error }}</span>
         <button type="button" class="btn link" style="color: var(--danger-text)" @click="store.step = 'setup'">返回設定</button>
       </div>
     </section>

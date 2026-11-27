@@ -355,12 +355,24 @@ pub fn preflight(opts: &JobOptions) -> Result<Preflight, String> {
             copy_bytes += e.size;
         }
     }
-    for e in &converts {
-        for &f in &formats {
-            targets.push(output_path(opts, &scan, out_root.as_deref(), e, f));
-        }
-    }
-    let existing: Vec<&PathBuf> = targets.iter().filter(|p| p.exists()).collect();
+    // 同一批複製過去的檔案也會被輸出蓋掉（依格式分資料夾、來源本身就有 webp/ 時）。
+    // macOS 預設不分大小寫，比對時一律轉小寫
+    let key = |p: &Path| p.to_string_lossy().to_lowercase();
+    let copied: std::collections::HashSet<String> = targets.iter().map(|p| key(p)).collect();
+    let mut existing: Vec<&PathBuf> = targets.iter().filter(|p| p.exists()).collect();
+    let outputs: Vec<PathBuf> = converts
+        .iter()
+        .flat_map(|e| {
+            formats
+                .iter()
+                .map(|&f| output_path(opts, &scan, out_root.as_deref(), e, f))
+        })
+        .collect();
+    existing.extend(
+        outputs
+            .iter()
+            .filter(|p| p.exists() || copied.contains(&key(p))),
+    );
     let show = |p: &Path| match &out_root {
         Some(root) => p
             .strip_prefix(root)
@@ -415,7 +427,10 @@ fn output_path(
             };
             base.join(rel)
         }
-        _ => e.abs_path.with_file_name(rel),
+        // 單一檔案模式的相對路徑可能帶資料夾（不同資料夾的同名圖），輸出只取檔名放在原圖旁
+        _ => e
+            .abs_path
+            .with_file_name(rel.rsplit('/').next().unwrap_or(&rel)),
     }
 }
 
@@ -889,6 +904,23 @@ mod tests {
     }
 
     #[test]
+    fn files_mode_outputs_next_to_each_original() {
+        let root = tmpdir("files-dup");
+        write_png(&root.join("a/logo.png"), 8, 8);
+        write_png(&root.join("b/logo.png"), 8, 6);
+        let mut o = opts(&root.join("a/logo.png"), None, Mode::Files);
+        o.sources
+            .push(root.join("b/logo.png").to_string_lossy().into());
+        let res = results(&collect(&o, &AtomicBool::new(false)));
+        let mut paths: Vec<_> = res.iter().map(|r| r.path.as_str()).collect();
+        paths.sort();
+        assert_eq!(paths, ["a/logo.png", "b/logo.png"]);
+        assert!(root.join("a/logo.webp").exists() && root.join("b/logo.webp").exists());
+        assert!(!root.join("a/a").exists());
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
     fn per_format_folder_layout() {
         let root = tmpdir("perfmt");
         write_png(&root.join("sub/x.png"), 8, 8);
@@ -1004,6 +1036,22 @@ mod tests {
             p.overwrite_samples.contains(&"sub/a.webp".to_string()),
             "{p:?}"
         );
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn preflight_warns_when_output_replaces_a_copied_file() {
+        // 來源本身就有 webp/a.webp：依格式分資料夾時，a.png 的輸出也是 目標/webp/a.webp
+        let root = tmpdir("pre-copy-clash");
+        let (src, dst) = (root.join("src"), root.join("dst"));
+        write_png(&src.join("a.png"), 8, 8);
+        std::fs::create_dir_all(src.join("webp")).unwrap();
+        std::fs::write(src.join("webp/a.webp"), b"x").unwrap();
+        let mut o = opts(&src, Some(&dst), Mode::Copy);
+        o.output_layout = Layout::PerFormatFolder;
+        let p = preflight(&o).unwrap();
+        assert_eq!(p.overwrite_count, 1, "{p:?}");
+        assert_eq!(p.overwrite_samples, ["webp/a.webp"]);
         std::fs::remove_dir_all(root).unwrap();
     }
 

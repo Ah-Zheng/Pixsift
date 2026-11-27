@@ -25,8 +25,10 @@ impl std::fmt::Display for Psnr {
 }
 
 /// 以 RGBA 四個通道合計算 PSNR，對應 cwebp `-print_psnr` 的 Total。
+/// 兩邊都完全透明（alpha 為 0）的像素看不見，只比 alpha、不比 RGB：
+/// 編碼器會改寫這些像素的 RGB 來縮小體積，算進去會讓無損變成「有損 16 dB」。
 pub fn psnr_rgba(original: &[u8], decoded: &[u8]) -> Result<Psnr, String> {
-    if original.len() != decoded.len() {
+    if original.len() != decoded.len() || !original.len().is_multiple_of(4) {
         return Err(format!(
             "像素長度不同：原圖 {}、輸出 {}",
             original.len(),
@@ -36,12 +38,21 @@ pub fn psnr_rgba(original: &[u8], decoded: &[u8]) -> Result<Psnr, String> {
     if original.is_empty() {
         return Err("影像沒有像素".into());
     }
+    let sq = |a: u8, b: u8| {
+        let d = a.abs_diff(b) as u64;
+        d * d
+    };
     let sse: u64 = original
+        .as_chunks::<4>()
+        .0
         .iter()
-        .zip(decoded)
-        .map(|(&a, &b)| {
-            let d = a.abs_diff(b) as u64;
-            d * d
+        .zip(decoded.as_chunks::<4>().0)
+        .map(|(a, b)| {
+            if a[3] == 0 && b[3] == 0 {
+                0
+            } else {
+                a.iter().zip(b).map(|(&x, &y)| sq(x, y)).sum()
+            }
         })
         .sum();
     if sse == 0 {
@@ -86,7 +97,18 @@ mod tests {
     #[test]
     fn length_mismatch_is_error() {
         assert!(psnr_rgba(&[1, 2, 3, 4], &[1, 2, 3]).is_err());
+        assert!(psnr_rgba(&[1, 2, 3], &[1, 2, 3]).is_err(), "不是整數個像素");
         assert!(psnr_rgba(&[], &[]).is_err());
+    }
+
+    #[test]
+    fn invisible_pixels_ignore_rgb() {
+        // 兩邊都完全透明的像素看不見，RGB 不同也不算失真；alpha 不同仍要算
+        let a = vec![10, 20, 30, 0, 40, 50, 60, 255];
+        let b = vec![0, 0, 0, 0, 40, 50, 60, 255];
+        assert_eq!(psnr_rgba(&a, &b).unwrap(), Psnr::Inf);
+        let c = vec![10, 20, 30, 9, 40, 50, 60, 255];
+        assert!(matches!(psnr_rgba(&a, &c).unwrap(), Psnr::Db(_)));
     }
 
     #[test]

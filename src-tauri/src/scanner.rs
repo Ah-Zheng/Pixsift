@@ -103,12 +103,7 @@ pub fn scan_folder(root: &Path) -> Result<ScanResult, String> {
         if !IMAGE_EXTS.contains(&ext.as_str()) {
             continue;
         }
-        let rel = item.path().strip_prefix(root).unwrap_or(item.path());
-        let rel_path = rel
-            .components()
-            .map(|c| c.as_os_str().to_string_lossy())
-            .collect::<Vec<_>>()
-            .join("/");
+        let rel_path = slash_path(item.path().strip_prefix(root).unwrap_or(item.path()));
         let size = item.metadata().map(|m| m.len()).unwrap_or(0);
         entries.push(new_entry(rel_path, item.path().to_path_buf(), ext, size));
     }
@@ -130,16 +125,37 @@ pub fn scan_files(paths: &[PathBuf]) -> Result<ScanResult, String> {
         if !seen.insert(p.clone()) {
             continue;
         }
-        let name = p
-            .file_name()
-            .map(|n| n.to_string_lossy().into_owned())
-            .unwrap_or_default();
-        entries.push(new_entry(name, p.clone(), ext, meta.len()));
+        entries.push(new_entry(String::new(), p.clone(), ext, meta.len()));
     }
     if entries.is_empty() {
         return Err("沒有可轉檔的圖片（目前支援 PNG、JPG）".into());
     }
+    // 相對於所有圖片共同的上層資料夾：同一資料夾時就是檔名，
+    // 不同資料夾的同名圖（a/logo.png、b/logo.png）才不會在報告與進度裡變成同一筆
+    let base = common_parent(entries.iter().map(|e| e.abs_path.as_path()));
+    for e in &mut entries {
+        e.rel_path = slash_path(e.abs_path.strip_prefix(&base).unwrap_or(&e.abs_path));
+    }
     Ok(finish(SourceKind::Files, None, entries))
+}
+
+fn common_parent<'a>(mut paths: impl Iterator<Item = &'a Path>) -> PathBuf {
+    let Some(first) = paths.next() else {
+        return PathBuf::new();
+    };
+    let mut base = first.parent().unwrap_or(first).to_path_buf();
+    for p in paths {
+        while !p.starts_with(&base) && base.pop() {}
+    }
+    base
+}
+
+/// 相對路徑轉成 `/` 分隔的字串。
+fn slash_path(rel: &Path) -> String {
+    rel.components()
+        .map(|c| c.as_os_str().to_string_lossy())
+        .collect::<Vec<_>>()
+        .join("/")
 }
 
 fn new_entry(rel_path: String, abs_path: PathBuf, ext: String, size: u64) -> Entry {
@@ -363,6 +379,22 @@ mod tests {
         touch(&d, "c.avif");
         let r = scan(&[d.join("c.jpg")]).unwrap();
         assert_eq!(out(&r, "c.jpg").as_deref(), Some("c.jpg.webp"));
+        fs::remove_dir_all(d).unwrap();
+    }
+
+    #[test]
+    fn files_mode_same_name_in_different_folders_get_distinct_paths() {
+        let d = tmpdir("files-dup");
+        touch(&d, "a/logo.png");
+        touch(&d, "b/logo.png");
+        let r = scan(&[d.join("a/logo.png"), d.join("b/logo.png")]).unwrap();
+        let rels: Vec<_> = r.entries.iter().map(|e| e.rel_path.as_str()).collect();
+        assert_eq!(
+            rels,
+            ["a/logo.png", "b/logo.png"],
+            "報告與進度以路徑區分每張圖"
+        );
+        assert!(r.clash_groups.is_empty(), "不同資料夾不算撞名");
         fs::remove_dir_all(d).unwrap();
     }
 

@@ -180,6 +180,18 @@ mod tests {
     }
 
     #[test]
+    fn lossless_with_fully_transparent_area_is_inf() {
+        // libwebp 未開 exact 時會改寫完全透明像素的 RGB，看起來沒差，不能因此算成有損
+        let mut src = gradient(false);
+        for px in src.rgba.as_chunks_mut::<4>().0.iter_mut().step_by(3) {
+            px[3] = 0;
+        }
+        src.has_alpha = true;
+        let (_, psnr) = roundtrip(&src, WebpParams::LosslessPreset { level: 9 });
+        assert_eq!(psnr, Psnr::Inf);
+    }
+
+    #[test]
     fn lossy_quality_keeps_reasonable_psnr() {
         let src = gradient(true);
         let (size_80, p80) = roundtrip(&src, WebpParams::Lossy { quality: 80.0 });
