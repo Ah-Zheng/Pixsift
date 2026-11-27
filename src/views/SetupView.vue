@@ -16,14 +16,14 @@ const { scan, mode, target, webp, avif, layout, deleteOriginal, concurrency, whe
 
 const isFiles = computed(() => scan.value?.kind === "files");
 const modeOptions = computed(() => [
-  { value: "copy" as Mode, label: "複製到目標", disabled: isFiles.value },
+  { value: "copy" as Mode, label: "複製到目標" },
   { value: "inPlace" as Mode, label: "原地處理", disabled: isFiles.value },
   { value: "files" as Mode, label: "單一檔案", disabled: !!scan.value && !isFiles.value },
 ]);
 const modeDesc = computed(
   () =>
     ({
-      copy: "保留目錄結構，原始資料夾不動",
+      copy: isFiles.value ? "轉出的檔寫進目標資料夾，原始圖不會變動" : "保留目錄結構，原始資料夾不動",
       inPlace: "直接在來源資料夾轉檔",
       files: "輸出到圖片所在資料夾，原始圖不會變動",
     })[mode.value],
@@ -43,6 +43,13 @@ async function pickImages() {
   const files = await open({ multiple: true, title: "選擇圖片", filters: [{ name: "圖片", extensions: ["png", "jpg", "jpeg"] }] });
   if (Array.isArray(files) && files.length) await store.setSources(files);
 }
+/** 「輸出結構」範例的開頭：複製模式為目標資料夾名、原地模式為來源資料夾名 */
+const layoutRoot = computed(() => {
+  const dir = mode.value === "copy" ? target.value.trim() : scan.value?.root ?? "";
+  const name = dir.replace(/[\\/]+$/, "").split(/[\\/]/).pop();
+  return name ? `${name}/` : mode.value === "copy" ? "目標/" : "來源/";
+});
+
 async function pickTarget() {
   const dir = await open({ directory: true, multiple: false, title: "選擇目標資料夾" });
   if (typeof dir === "string") target.value = dir;
@@ -219,14 +226,15 @@ const trialOrder = "無損(PNG) → q90 → q95 → q100 → q85 → q80 → 近
           </section>
 
           <section v-if="mode !== 'files'" class="group sep" style="gap: 6px">
-            <h2 class="section-title" style="margin-bottom: 2px">輸出位置</h2>
+            <h2 class="section-title" style="margin-bottom: 2px">輸出結構</h2>
+            <p class="desc" style="margin-bottom: 2px">{{ mode === "copy" ? "目標資料夾內的檔案排列方式" : "來源資料夾內的檔案排列方式" }}</p>
             <label class="radio">
               <input v-model="layout" type="radio" name="layout" value="sideBySide" />
-              <span class="radio-text"><span>與原圖同層</span><span class="mono" style="color: var(--text-2)">img/a.png → img/a.webp</span></span>
+              <span class="radio-text"><span>與原圖同層</span><span class="mono" style="color: var(--text-2)">{{ layoutRoot }}img/a.webp</span></span>
             </label>
             <label class="radio">
               <input v-model="layout" type="radio" name="layout" value="perFormatFolder" />
-              <span class="radio-text"><span>依格式分資料夾</span><span class="mono" style="color: var(--text-2)">webp/img/a.webp、avif/img/a.avif</span></span>
+              <span class="radio-text"><span>依格式分資料夾</span><span class="mono" style="color: var(--text-2)">{{ layoutRoot }}webp/img/a.webp</span></span>
             </label>
           </section>
 

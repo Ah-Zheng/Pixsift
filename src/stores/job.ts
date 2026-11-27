@@ -72,7 +72,8 @@ export const useJobStore = defineStore("job", () => {
       sources.value = paths;
       scan.value = result;
       if (result.kind === "files") {
-        mode.value = "files";
+        // 選圖片時保留「複製到目標」（輸出寫進目標資料夾）；原地處理只適用資料夾
+        if (mode.value === "inPlace") mode.value = "files";
       } else {
         if (mode.value === "files") mode.value = "copy";
         if (!sameRoot || !target.value.trim()) target.value = `${result.root}-optimized`;

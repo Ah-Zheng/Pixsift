@@ -173,7 +173,8 @@ fn run_inner(
         .iter()
         .filter(|e| e.action == Action::Convert)
         .collect();
-    let copies: Vec<&Entry> = if opts.mode == Mode::Copy {
+    // 選圖片＋複製到目標：只把轉出的檔寫進目標，不複製原圖
+    let copies: Vec<&Entry> = if opts.mode == Mode::Copy && scan.kind == SourceKind::Folder {
         scan.entries.iter().collect()
     } else {
         Vec::new()
@@ -228,7 +229,7 @@ fn run_inner(
             emit(ProgressEvent::FileStarted {
                 path: e.rel_path.clone(),
             });
-            let results = convert_one(&ctx, &scan, out_root.as_deref(), e);
+            let results = convert_one(&ctx, out_root.as_deref(), e);
             if !results.is_empty() {
                 emit(ProgressEvent::FileDone {
                     path: e.rel_path.clone(),
@@ -253,15 +254,16 @@ fn normalized_formats(opts: &JobOptions) -> Result<Vec<Format>, String> {
     Ok(formats)
 }
 
-/// 輸出根目錄：複製模式為目標、原地模式為來源、單一檔案模式為 None（各自輸出到原圖旁）。
+/// 輸出根目錄：複製模式為目標（來源是資料夾或圖片皆可）、原地模式為來源、單一檔案模式為 None（各自輸出到原圖旁）。
 fn plan_output_root(opts: &JobOptions, scan: &ScanResult) -> Result<Option<PathBuf>, String> {
     match (opts.mode, scan.kind) {
         (Mode::Files, SourceKind::Files) => Ok(None),
         (Mode::Files, SourceKind::Folder) => Err("單一檔案模式請拖入圖片，而不是資料夾".into()),
-        (_, SourceKind::Files) => Err("拖入的是圖片，請使用單一檔案模式".into()),
+        (Mode::InPlace, SourceKind::Files) => {
+            Err("原地處理只適用資料夾；選擇圖片時請用複製到目標或單一檔案".into())
+        }
         (Mode::InPlace, SourceKind::Folder) => Ok(scan.root.as_ref().map(PathBuf::from)),
-        (Mode::Copy, SourceKind::Folder) => {
-            let src = PathBuf::from(scan.root.as_deref().unwrap_or_default());
+        (Mode::Copy, kind) => {
             let target = opts
                 .target
                 .as_deref()
@@ -269,12 +271,15 @@ fn plan_output_root(opts: &JobOptions, scan: &ScanResult) -> Result<Option<PathB
                 .ok_or("請選擇目標資料夾")?;
             let target = PathBuf::from(target);
             // 不在這裡建立目標資料夾：預檢也走這段，不能有副作用
-            let (s, t) = (canon(&src), canon_lenient(&target));
-            if s == t {
-                return Err("目標與來源相同，請改用原地處理".into());
-            }
-            if t.starts_with(&s) {
-                return Err("目標資料夾不能放在來源資料夾裡面".into());
+            if kind == SourceKind::Folder {
+                let src = PathBuf::from(scan.root.as_deref().unwrap_or_default());
+                let (s, t) = (canon(&src), canon_lenient(&target));
+                if s == t {
+                    return Err("目標與來源相同，請改用原地處理".into());
+                }
+                if t.starts_with(&s) {
+                    return Err("目標資料夾不能放在來源資料夾裡面".into());
+                }
             }
             Ok(Some(target))
         }
@@ -348,7 +353,7 @@ pub fn preflight(opts: &JobOptions) -> Result<Preflight, String> {
 
     let mut targets: Vec<PathBuf> = Vec::new();
     let (mut copy_count, mut copy_bytes) = (0, 0);
-    if let (Some(root), Mode::Copy) = (&out_root, opts.mode) {
+    if let (Some(root), Mode::Copy, SourceKind::Folder) = (&out_root, opts.mode, scan.kind) {
         for e in &scan.entries {
             targets.push(root.join(&e.rel_path));
             copy_count += 1;
@@ -365,7 +370,7 @@ pub fn preflight(opts: &JobOptions) -> Result<Preflight, String> {
         .flat_map(|e| {
             formats
                 .iter()
-                .map(|&f| output_path(opts, &scan, out_root.as_deref(), e, f))
+                .map(|&f| output_path(opts, out_root.as_deref(), e, f))
         })
         .collect();
     existing.extend(
@@ -408,7 +413,6 @@ pub fn preflight(opts: &JobOptions) -> Result<Preflight, String> {
 
 fn output_path(
     opts: &JobOptions,
-    scan: &ScanResult,
     root: Option<&Path>,
     e: &Entry,
     format: Format,
@@ -418,8 +422,9 @@ fn output_path(
         e.output_base.as_deref().unwrap_or_default(),
         format.ext()
     );
-    match (scan.kind, root) {
-        (SourceKind::Folder, Some(root)) => {
+    match root {
+        // 選圖片＋複製到目標時，相對路徑是相對於所有圖片共同的上層資料夾，不同資料夾的同名圖不會互蓋
+        Some(root) => {
             let base = if opts.output_layout == Layout::PerFormatFolder {
                 root.join(format.ext())
             } else {
@@ -428,7 +433,7 @@ fn output_path(
             base.join(rel)
         }
         // 單一檔案模式的相對路徑可能帶資料夾（不同資料夾的同名圖），輸出只取檔名放在原圖旁
-        _ => e
+        None => e
             .abs_path
             .with_file_name(rel.rsplit('/').next().unwrap_or(&rel)),
     }
@@ -450,7 +455,7 @@ impl Ctx<'_> {
 }
 
 /// 處理一張圖的所有格式。取消時只回傳已完成的格式（可能為空，空的不算進報告）。
-fn convert_one(ctx: &Ctx, scan: &ScanResult, root: Option<&Path>, e: &Entry) -> Vec<FileResult> {
+fn convert_one(ctx: &Ctx, root: Option<&Path>, e: &Entry) -> Vec<FileResult> {
     let blank = |format| FileResult {
         path: e.rel_path.clone(),
         format,
@@ -483,7 +488,7 @@ fn convert_one(ctx: &Ctx, scan: &ScanResult, root: Option<&Path>, e: &Entry) -> 
         let Some(selection) = select_format(ctx, e, &src, format) else {
             return results; // 取消
         };
-        let dest = output_path(ctx.opts, scan, root, e, format);
+        let dest = output_path(ctx.opts, root, e, format);
         results.push(finish_format(ctx, blank(format), selection, &dest));
     }
 
@@ -917,6 +922,44 @@ mod tests {
         assert_eq!(paths, ["a/logo.png", "b/logo.png"]);
         assert!(root.join("a/logo.webp").exists() && root.join("b/logo.webp").exists());
         assert!(!root.join("a/a").exists());
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn copy_mode_with_files_writes_outputs_to_target_only() {
+        let root = tmpdir("files-copy");
+        let target = root.join("out");
+        write_png(&root.join("src/a/logo.png"), 8, 8);
+        write_png(&root.join("src/b/logo.png"), 8, 6);
+        let mut o = opts(&root.join("src/a/logo.png"), Some(&target), Mode::Copy);
+        o.sources
+            .push(root.join("src/b/logo.png").to_string_lossy().into());
+        let ev = collect(&o, &AtomicBool::new(false));
+        assert!(matches!(
+            ev.first(),
+            Some(ProgressEvent::JobStarted { copy_total: 0, .. })
+        ));
+        assert_eq!(results(&ev).len(), 2);
+        // 不同資料夾的同名圖保留相對結構，不會互蓋；原圖不複製、來源旁也不產生輸出
+        assert!(target.join("a/logo.webp").exists() && target.join("b/logo.webp").exists());
+        assert!(!target.join("a/logo.png").exists());
+        assert!(!root.join("src/a/logo.webp").exists());
+
+        let pf = preflight(&o).unwrap();
+        assert_eq!(pf.copy_count, 0);
+        assert_eq!(pf.output_root.as_deref(), Some(target.to_string_lossy().as_ref()));
+        assert_eq!(pf.overwrite_count, 2);
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn copy_mode_with_files_needs_target_and_in_place_is_refused() {
+        let root = tmpdir("files-copy-err");
+        write_png(&root.join("x.png"), 8, 8);
+        let o = opts(&root.join("x.png"), None, Mode::Copy);
+        assert_eq!(preflight(&o).unwrap_err(), "請選擇目標資料夾");
+        let o = opts(&root.join("x.png"), None, Mode::InPlace);
+        assert!(preflight(&o).is_err());
         std::fs::remove_dir_all(root).unwrap();
     }
 
