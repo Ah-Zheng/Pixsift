@@ -1,0 +1,41 @@
+<script setup lang="ts">
+import type { Step } from "../stores/job";
+import { useTheme } from "../utils/theme";
+
+defineProps<{ step: Step }>();
+const { isDark, toggle } = useTheme();
+const steps: { id: Step; label: string }[] = [
+  { id: "setup", label: "1 設定" },
+  { id: "progress", label: "2 轉檔中" },
+  { id: "report", label: "3 報告" },
+];
+</script>
+
+<template>
+  <!-- 整合式標題列：左側留給 macOS 紅綠燈，空白處可拖曳視窗 -->
+  <header class="header" data-tauri-drag-region>
+    <div class="spacer" data-tauri-drag-region></div>
+    <ol aria-label="步驟" class="steps" data-tauri-drag-region>
+      <li v-for="s in steps" :key="s.id" :aria-current="s.id === step ? 'step' : undefined" :class="{ current: s.id === step }" data-tauri-drag-region>
+        {{ s.label }}
+      </li>
+    </ol>
+    <div class="spacer end" data-tauri-drag-region>
+      <button type="button" class="theme" :aria-label="isDark ? '切換為淺色模式' : '切換為深色模式'" :title="isDark ? '切換為淺色模式' : '切換為深色模式'" @click="toggle">
+        <svg v-if="!isDark" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 12.8A9 9 0 1 1 11.2 3a7 7 0 0 0 9.8 9.8z" /></svg>
+        <svg v-else width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="4" /><path d="M12 2v2M12 20v2M4.9 4.9l1.4 1.4M17.7 17.7l1.4 1.4M2 12h2M20 12h2M4.9 19.1l1.4-1.4M17.7 6.3l1.4-1.4" /></svg>
+      </button>
+    </div>
+  </header>
+</template>
+
+<style scoped>
+.header { flex: none; display: flex; align-items: center; gap: 16px; min-height: 48px; padding: 0 16px; background: linear-gradient(var(--tb-a), var(--tb-b)); border-bottom: 1px solid var(--tb-line); }
+.spacer { flex: 1 1 0; min-height: 48px; display: flex; align-items: center; }
+.spacer.end { justify-content: flex-end; }
+.steps { list-style: none; margin: 0; padding: 2px; display: flex; gap: 2px; background: var(--track-step); border-radius: 8px; font-size: 12px; }
+.steps li { padding: 4px 18px; color: var(--text-3); border-radius: 6px; }
+.steps li.current { background: var(--seg-on); color: var(--text); font-weight: 600; box-shadow: 0 1px 2px rgba(0,0,0,.15); }
+.theme { display: flex; align-items: center; justify-content: center; width: 28px; height: 28px; border: 0; border-radius: 6px; background: transparent; color: var(--text-2); cursor: pointer; }
+.theme:hover { background: var(--track); }
+</style>

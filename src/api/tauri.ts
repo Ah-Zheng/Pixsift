@@ -1,0 +1,73 @@
+// 與 Rust 的 serde camelCase 型別對齊（src-tauri/src/scanner.rs、job.rs）
+import { Channel, invoke } from "@tauri-apps/api/core";
+
+export type Mode = "copy" | "inPlace" | "files";
+export type Layout = "sideBySide" | "perFormatFolder";
+export type WhenLarger = "forceOutput" | "keepOriginal";
+
+export interface ScanEntry {
+  relPath: string;
+  ext: string;
+  size: number;
+  action: "convert" | "copy";
+  clash: boolean;
+  outputRel: string | null;
+}
+
+export interface ScanResult {
+  kind: "folder" | "files";
+  root: string | null;
+  entries: ScanEntry[];
+  total: number;
+  convertible: number;
+  copyOnly: number;
+  bytes: number;
+  clashGroups: string[];
+}
+
+export interface JobOptions {
+  sources: string[];
+  target: string | null;
+  mode: Mode;
+  concurrency: number;
+  deleteOriginal: boolean;
+  outputLayout: Layout;
+  whenLarger: WhenLarger;
+}
+
+export type Psnr = number | "inf";
+export type Status = "ok" | "larger" | "failed";
+
+export interface FileResult {
+  path: string;
+  format: "webp" | "avif";
+  status: Status;
+  written: boolean;
+  origBytes: number;
+  outBytes: number | null;
+  psnr: Psnr | null;
+  tier: number | null;
+  trial: string | null;
+  outputPath: string | null;
+  error: string | null;
+}
+
+export type ProgressEvent =
+  | { kind: "jobStarted"; total: number; copyTotal: number; concurrency: number; outputRoot: string | null }
+  | { kind: "copyProgress"; done: number; total: number }
+  | { kind: "fileStarted"; path: string }
+  | { kind: "trialStarted"; path: string; index: number; total: number; name: string }
+  | { kind: "fileDone"; result: FileResult }
+  | { kind: "jobDone"; canceled: boolean; elapsedMs: number; error: string | null };
+
+export const api = {
+  cpuCount: () => invoke<number>("cpu_count"),
+  scanSources: (paths: string[]) => invoke<ScanResult>("scan_sources", { paths }),
+  startJob(options: JobOptions, onEvent: (e: ProgressEvent) => void) {
+    const channel = new Channel<ProgressEvent>();
+    channel.onmessage = onEvent;
+    return invoke<number>("start_job", { options, onEvent: channel });
+  },
+  cancelJob: (id: number) => invoke<void>("cancel_job", { id }),
+  saveCsv: (path: string, content: string) => invoke<void>("save_csv", { path, content }),
+};

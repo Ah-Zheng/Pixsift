@@ -1,0 +1,286 @@
+<script setup lang="ts">
+import { computed, ref } from "vue";
+import { open } from "@tauri-apps/plugin-dialog";
+import { storeToRefs } from "pinia";
+import SegmentedControl from "../components/SegmentedControl.vue";
+import FolderToggle from "../components/FolderToggle.vue";
+import { useJobStore } from "../stores/job";
+import type { Mode, ScanEntry } from "../api/tauri";
+import { buildTree, flatten, folderIds, leaves } from "../utils/tree";
+import { formatSize } from "../utils/format";
+import { shortPath } from "../utils/path";
+
+const store = useJobStore();
+const { scan, mode, target, webp, avif, layout, deleteOriginal, concurrency, whenLarger } = storeToRefs(store);
+
+const isFiles = computed(() => scan.value?.kind === "files");
+const modeOptions = computed(() => [
+  { value: "copy" as Mode, label: "複製到目標", disabled: isFiles.value },
+  { value: "inPlace" as Mode, label: "原地處理", disabled: isFiles.value },
+  { value: "files" as Mode, label: "單一檔案", disabled: !!scan.value && !isFiles.value },
+]);
+const modeDesc = computed(
+  () =>
+    ({
+      copy: "保留目錄結構，原始資料夾不動",
+      inPlace: "直接在來源資料夾轉檔",
+      files: "輸出到圖片所在資料夾，原始圖不會變動",
+    })[mode.value],
+);
+
+const sourceLabel = computed(() => {
+  const s = scan.value;
+  if (!s) return "";
+  return s.kind === "folder" ? shortPath(s.root) : `${s.entries.length} 張圖片`;
+});
+
+async function pickFolder() {
+  const dir = await open({ directory: true, multiple: false, title: "選擇來源資料夾" });
+  if (typeof dir === "string") await store.setSources([dir]);
+}
+async function pickImages() {
+  const files = await open({ multiple: true, title: "選擇圖片", filters: [{ name: "圖片", extensions: ["png", "jpg", "jpeg"] }] });
+  if (Array.isArray(files) && files.length) await store.setSources(files);
+}
+async function pickTarget() {
+  const dir = await open({ directory: true, multiple: false, title: "選擇目標資料夾" });
+  if (typeof dir === "string") target.value = dir;
+}
+
+// ---- 檔案樹 ----
+const tree = computed(() => buildTree(scan.value?.entries ?? [], (e) => e.relPath));
+const collapsed = ref(new Set<string>());
+function toggle(id: string) {
+  const next = new Set(collapsed.value);
+  next.has(id) ? next.delete(id) : next.add(id);
+  collapsed.value = next;
+}
+const typeLabel = (ext: string) => (ext === "jpeg" ? "JPG" : ext.toUpperCase());
+const willProcess = (e: ScanEntry) => e.action === "convert";
+
+const rows = computed(() =>
+  flatten(tree.value, collapsed.value).map(({ node, depth, open }) => {
+    if (node.children) {
+      const items = leaves(node);
+      const conv = items.filter(willProcess).length;
+      const clash = items.some((e) => e.clash);
+      const other = mode.value === "copy" ? "只複製" : "不處理";
+      return {
+        id: node.id, folder: true, open, name: node.name, indent: depth * 18,
+        type: `${items.length} 個檔案`,
+        size: formatSize(items.reduce((s, e) => s + e.size, 0)),
+        action: conv === 0 ? other : `${conv} 張轉檔${clash ? "，含撞名" : ""}`,
+        tone: clash ? "clash" : conv === 0 ? "muted" : "",
+      };
+    }
+    const e = node.item!;
+    return {
+      id: node.id, folder: false, open, name: node.name, indent: depth * 18 + 20,
+      type: typeLabel(e.ext), size: formatSize(e.size),
+      action: !willProcess(e) ? (mode.value === "copy" ? "只複製" : "不處理") : e.clash ? `轉檔（撞名 → ${e.outputRel!.split("/").pop()}）` : "轉檔",
+      tone: !willProcess(e) ? "muted" : e.clash ? "clash" : "",
+    };
+  }),
+);
+
+const clashNote = computed(() => {
+  const s = scan.value;
+  if (!s || !s.clashGroups.length) return null;
+  const renamed = s.entries.find((e) => e.clash && e.outputRel && /\.[^./]+\.webp$/.test(e.outputRel));
+  const example = renamed?.outputRel?.split("/").pop();
+  const list = s.clashGroups.slice(0, 3).join("、") + (s.clashGroups.length > 3 ? " 等" : "");
+  return `${s.clashGroups.length} 組輸出撞名（${list}）。後者會改名${example ? `，例如 ${example}` : ""}。`;
+});
+
+const trialOrder = "無損(PNG) → q90 → q95 → q100 → q85 → q80 → 近無損95 → 近無損90";
+</script>
+
+<template>
+  <div class="screen">
+    <div class="toolbar">
+      <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" style="color: var(--text-2)" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z" /></svg>
+      <span style="color: var(--text-2)">來源</span>
+      <code v-if="scan" class="mono chip selectable">{{ sourceLabel }}</code>
+      <span v-else style="color: var(--text-2)">尚未選擇</span>
+      <button type="button" class="btn" :disabled="store.scanning" @click="pickFolder">{{ scan ? "更換…" : "選擇資料夾…" }}</button>
+      <button type="button" class="btn" :disabled="store.scanning" @click="pickImages">選擇圖片…</button>
+      <span class="hint">把資料夾或圖片拖進視窗也可以；拖入圖片會切換為「單一檔案」模式</span>
+    </div>
+
+    <main class="main">
+      <section aria-label="圖檔清單" class="list">
+        <template v-if="scan">
+          <div class="list-tools">
+            <button type="button" class="btn small" @click="collapsed = new Set()">全部展開</button>
+            <button type="button" class="btn small" @click="collapsed = new Set(folderIds(tree))">全部收合</button>
+          </div>
+          <div class="scroll">
+            <table class="t">
+              <thead>
+                <tr>
+                  <th scope="col">檔案</th>
+                  <th scope="col">類型</th>
+                  <th scope="col" class="num">大小</th>
+                  <th scope="col">處理</th>
+                </tr>
+              </thead>
+              <tbody>
+                <tr v-for="r in rows" :key="r.id">
+                  <td>
+                    <div class="name" :style="{ paddingLeft: r.indent + 'px' }">
+                      <FolderToggle v-if="r.folder" :name="r.name" :open="r.open" @toggle="toggle(r.id)" />
+                      <span v-else class="mono">{{ r.name }}</span>
+                    </div>
+                  </td>
+                  <td style="color: var(--text-2)">{{ r.type }}</td>
+                  <td class="num">{{ r.size }}</td>
+                  <td :class="'tone-' + r.tone">{{ r.action }}</td>
+                </tr>
+              </tbody>
+            </table>
+          </div>
+          <div v-if="clashNote" role="status" class="clash">{{ clashNote }}</div>
+        </template>
+        <div v-else class="empty">
+          <p v-if="store.scanning">掃描中…</p>
+          <template v-else>
+            <p class="empty-title">選擇要轉檔的資料夾或圖片</p>
+            <p style="color: var(--text-2)">也可以直接把資料夾或圖片拖進視窗</p>
+            <div style="display: flex; gap: 8px">
+              <button type="button" class="btn primary" style="min-height: 32px; padding: 0 16px" @click="pickFolder">選擇資料夾…</button>
+              <button type="button" class="btn" style="min-height: 32px" @click="pickImages">選擇圖片…</button>
+            </div>
+          </template>
+        </div>
+        <div v-if="store.scanError" role="alert" class="banner danger" style="margin: 12px 16px">{{ store.scanError }}</div>
+      </section>
+
+      <aside aria-label="轉檔選項" class="options">
+        <div class="options-scroll">
+          <section class="group">
+            <h2 class="section-title">處理模式</h2>
+            <SegmentedControl v-model="mode" :options="modeOptions" label="處理模式" stretch />
+            <p class="desc">{{ modeDesc }}</p>
+
+            <div v-if="mode === 'copy'" class="field">
+              <label for="target" class="field-label">目標資料夾</label>
+              <div style="display: flex; gap: 6px">
+                <input id="target" v-model="target" class="input mono" type="text" style="flex: 1 1 0; min-width: 0" spellcheck="false" />
+                <button type="button" class="btn" style="min-height: 30px" @click="pickTarget">選擇…</button>
+              </div>
+            </div>
+
+            <div v-if="mode === 'inPlace'" role="alert" class="banner danger inplace">
+              <strong>原地模式會直接在來源資料夾產生檔案</strong>
+              <label class="check">
+                <input v-model="deleteOriginal" type="checkbox" />
+                轉檔成功後刪除原始圖（無法復原）
+              </label>
+            </div>
+          </section>
+
+          <section class="group sep">
+            <h2 class="section-title" style="margin-bottom: 4px">輸出格式</h2>
+            <label class="switch-row">
+              <span class="switch-text">
+                <span style="font-weight: 600">WebP</span>
+                <span class="desc">多組參數試轉，挑最小且畫質達標的</span>
+              </span>
+              <input v-model="webp" class="sw" type="checkbox" role="switch" />
+            </label>
+            <label class="switch-row" style="cursor: default">
+              <span class="switch-text">
+                <span style="font-weight: 600">AVIF</span>
+                <span class="desc">固定參數：PNG q80 s3 4:4:4、JPG q75 s4（尚未支援）</span>
+              </span>
+              <input v-model="avif" class="sw" type="checkbox" role="switch" disabled />
+            </label>
+            <p v-if="store.noFormat" role="alert" style="font-size: 12px; color: var(--danger)">請至少開啟一種輸出格式</p>
+          </section>
+
+          <section v-if="mode !== 'files'" class="group sep" style="gap: 6px">
+            <h2 class="section-title" style="margin-bottom: 2px">輸出位置</h2>
+            <label class="radio">
+              <input v-model="layout" type="radio" name="layout" value="sideBySide" />
+              <span class="radio-text"><span>與原圖同層</span><span class="mono" style="color: var(--text-2)">img/a.png → img/a.webp</span></span>
+            </label>
+            <label class="radio">
+              <input v-model="layout" type="radio" name="layout" value="perFormatFolder" />
+              <span class="radio-text"><span>依格式分資料夾</span><span class="mono" style="color: var(--text-2)">webp/img/a.webp、avif/img/a.avif</span></span>
+            </label>
+          </section>
+
+          <details class="sep" style="padding-top: 12px">
+            <summary style="cursor: pointer; font-weight: 600; min-height: 24px">進階設定</summary>
+            <div class="advanced">
+              <label class="field-label col">同時處理張數<input v-model.number="concurrency" class="input" type="number" min="1" max="64" /></label>
+              <label class="field-label col">比原圖大時
+                <select v-model="whenLarger" class="input" style="padding: 0 6px">
+                  <option value="forceOutput">仍輸出新格式</option>
+                  <option value="keepOriginal">保留原圖</option>
+                </select>
+              </label>
+              <label class="field-label col">WebP 試轉順序<textarea class="input" rows="2" readonly style="padding: 6px 8px; resize: vertical">{{ trialOrder }}</textarea></label>
+              <label class="field-label col">AVIF 策略
+                <select class="input" disabled style="padding: 0 6px"><option>固定參數</option><option>品質搜尋（較慢）</option></select>
+              </label>
+            </div>
+          </details>
+        </div>
+
+        <div class="start">
+          <button type="button" class="btn primary start-btn" :disabled="!!store.startBlocker" :title="store.startBlocker ?? undefined" @click="store.start()">
+            開始轉檔<template v-if="!store.noFormat">（{{ store.formatLabel }}）</template>
+          </button>
+          <p v-if="store.startBlocker && scan && !store.noFormat" class="desc" style="text-align: center; margin-top: 6px">{{ store.startBlocker }}</p>
+        </div>
+      </aside>
+    </main>
+
+    <footer class="statusbar">
+      <template v-if="scan">
+        <span>找到 <strong>{{ scan.total }}</strong> 張</span>
+        <span>會轉檔 <strong>{{ scan.convertible }}</strong></span>
+        <span v-if="scan.copyOnly">{{ mode === "copy" ? "只複製" : "不處理" }} <strong>{{ scan.copyOnly }}</strong></span>
+        <span>共 <strong>{{ formatSize(scan.bytes) }}</strong></span>
+      </template>
+      <span v-else style="color: var(--text-2)">尚未選擇來源</span>
+    </footer>
+  </div>
+</template>
+
+<style scoped>
+.hint { margin-left: auto; font-size: 12px; color: var(--text-2); }
+.main { flex: 1 1 0; min-height: 0; display: flex; flex-wrap: wrap; overflow: auto; }
+.list { flex: 999 1 480px; min-width: 0; min-height: 320px; display: flex; flex-direction: column; background: var(--surface); }
+.list-tools { flex: none; display: flex; align-items: center; gap: 8px; padding: 6px 16px; background: var(--toolbar); border-bottom: 1px solid var(--line); }
+.scroll { flex: 1 1 0; min-height: 0; overflow: auto; }
+.name { display: flex; align-items: center; }
+.tone-clash { color: var(--warn); }
+.tone-muted { color: var(--text-2); }
+.clash { flex: none; padding: 10px 16px; background: var(--warn-bg); border-top: 1px solid var(--warn-line); color: var(--warn-ink); font-size: 12.5px; }
+.empty { flex: 1 1 0; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 10px; padding: 32px; text-align: center; }
+.empty-title { font-size: 15px; font-weight: 600; }
+
+.options { flex: 1 1 320px; min-width: 0; min-height: 420px; display: flex; flex-direction: column; background: var(--panel); border-left: 1px solid var(--line); }
+.options-scroll { flex: 1 1 0; min-height: 0; overflow: auto; padding: 16px; display: flex; flex-direction: column; gap: 16px; }
+.group { display: flex; flex-direction: column; gap: 10px; }
+.sep { padding-top: 14px; border-top: 1px solid var(--line-sect); }
+.group.sep { gap: 2px; }
+.desc { font-size: 12px; color: var(--text-2); }
+.field { display: flex; flex-direction: column; gap: 6px; }
+.field-label { font-size: 12px; color: var(--text-3); }
+.field-label.col { display: flex; flex-direction: column; gap: 4px; }
+.inplace { display: flex; flex-direction: column; gap: 6px; }
+.inplace strong { color: var(--danger-text); }
+.check { display: flex; align-items: flex-start; gap: 8px; color: var(--danger-ink); cursor: pointer; }
+.check input { width: 16px; height: 16px; margin: 1px 0 0; accent-color: var(--danger); }
+.switch-row { display: flex; align-items: center; gap: 12px; min-height: 44px; cursor: pointer; }
+.switch-text { flex: 1 1 0; min-width: 0; display: flex; flex-direction: column; gap: 1px; }
+.radio { display: flex; align-items: flex-start; gap: 10px; cursor: pointer; }
+.radio input { width: 16px; height: 16px; margin: 2px 0 0; accent-color: var(--accent-bar); }
+.radio-text { display: flex; flex-direction: column; gap: 1px; }
+.advanced { display: flex; flex-direction: column; gap: 10px; padding-top: 10px; }
+.start { flex: none; padding: 12px 16px; background: var(--bar); border-top: 1px solid var(--line); }
+.start-btn { width: 100%; min-height: 36px; border-radius: 8px; }
+</style>

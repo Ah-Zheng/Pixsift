@@ -1,0 +1,192 @@
+/* 色彩 token 直接取自 UI 原型（Claude 設計畫布），變數名稱與原型一致，方便對照同步。
+   主題：<html data-theme="light|dark|system">，system 跟隨作業系統。 */
+:root {
+  --panel:#F1F4F8;
+  --surface:#FFFFFF;
+  --toolbar:#F8FAFC;
+  --bar:#E6EBF2;
+  --tb-a:#EFF3F8;
+  --tb-b:#E1E8F0;
+  --tb-line:#C5CFDC;
+  --track:#DEE4EC;
+  --track-step:#D3DCE7;
+  --seg-on:#FFFFFF;
+  --line:#D2D9E3;
+  --line-soft:#E8EDF3;
+  --line-sect:#D9E0E9;
+  --line-ctl:#B4BECC;
+  --line-bar:#CBD3DE;
+  --text:#17202E;
+  --text-2:#55627A;
+  --text-3:#34415A;
+  --hover:#EAF1F9;
+  --code:#E9EEF4;
+  --accent:#1F5A94;
+  --accent-text:#1F5A94;
+  --accent-bar:#1F5A94;
+  --accent-soft:#DCE8F5;
+  --accent-ink:#174A7C;
+  --on-accent:#FFFFFF;
+  --danger:#A3290F;
+  --danger-text:#8A1C14;
+  --danger-ink:#5C130D;
+  --danger-bg:#FDEEEC;
+  --danger-line:#F0C2BD;
+  --danger-chip-bg:#FBE3E0;
+  --warn:#8A4105;
+  --warn-ink:#6B3B05;
+  --warn-bg:#FFF6E5;
+  --warn-line:#EBD3A3;
+  --warn-chip-bg:#FCEBD0;
+  --warn-chip:#7A3A04;
+  --ok:#14633D;
+  --ok-bg:#E1F1E8;
+  --disabled-bg:#CDD3DC;
+  --switch-off:#7C879A;
+  color-scheme:light;
+}
+:root[data-theme="dark"] {
+  --panel:#141E2E;
+  --surface:#101826;
+  --toolbar:#162133;
+  --bar:#0B1220;
+  --tb-a:#1C283C;
+  --tb-b:#151F31;
+  --tb-line:#070C16;
+  --track:#26344D;
+  --track-step:#0E1624;
+  --seg-on:#34496B;
+  --line:#26344D;
+  --line-soft:#1D293D;
+  --line-sect:#243248;
+  --line-ctl:#40526F;
+  --line-bar:#1F2C42;
+  --text:#E8EDF5;
+  --text-2:#9AA9C0;
+  --text-3:#B9C5D8;
+  --hover:#1A2A42;
+  --code:#1D2B42;
+  --accent:#2F6DB5;
+  --accent-text:#7FB1EA;
+  --accent-bar:#4C8FD6;
+  --accent-soft:#1B3250;
+  --accent-ink:#A5CBF3;
+  --on-accent:#FFFFFF;
+  --danger:#F08A7E;
+  --danger-text:#F4A9A3;
+  --danger-ink:#F8C4BF;
+  --danger-bg:#2B1719;
+  --danger-line:#6A2F31;
+  --danger-chip-bg:#3A1C1E;
+  --warn:#E8B66A;
+  --warn-ink:#F0CE96;
+  --warn-bg:#2A2113;
+  --warn-line:#5B4620;
+  --warn-chip-bg:#3A2D14;
+  --warn-chip:#F2CE92;
+  --ok:#7BD3A4;
+  --ok-bg:#163223;
+  --disabled-bg:#2A364B;
+  --switch-off:#5E6F8C;
+  color-scheme:dark;
+}
+@media (prefers-color-scheme: dark) {
+  :root[data-theme="system"] {
+    --panel:#141E2E;
+    --surface:#101826;
+    --toolbar:#162133;
+    --bar:#0B1220;
+    --tb-a:#1C283C;
+    --tb-b:#151F31;
+    --tb-line:#070C16;
+    --track:#26344D;
+    --track-step:#0E1624;
+    --seg-on:#34496B;
+    --line:#26344D;
+    --line-soft:#1D293D;
+    --line-sect:#243248;
+    --line-ctl:#40526F;
+    --line-bar:#1F2C42;
+    --text:#E8EDF5;
+    --text-2:#9AA9C0;
+    --text-3:#B9C5D8;
+    --hover:#1A2A42;
+    --code:#1D2B42;
+    --accent:#2F6DB5;
+    --accent-text:#7FB1EA;
+    --accent-bar:#4C8FD6;
+    --accent-soft:#1B3250;
+    --accent-ink:#A5CBF3;
+    --on-accent:#FFFFFF;
+    --danger:#F08A7E;
+    --danger-text:#F4A9A3;
+    --danger-ink:#F8C4BF;
+    --danger-bg:#2B1719;
+    --danger-line:#6A2F31;
+    --danger-chip-bg:#3A1C1E;
+    --warn:#E8B66A;
+    --warn-ink:#F0CE96;
+    --warn-bg:#2A2113;
+    --warn-line:#5B4620;
+    --warn-chip-bg:#3A2D14;
+    --warn-chip:#F2CE92;
+    --ok:#7BD3A4;
+    --ok-bg:#163223;
+    --disabled-bg:#2A364B;
+    --switch-off:#5E6F8C;
+    color-scheme:dark;
+  }
+}
+* { box-sizing: border-box; }
+html, body, #app { height: 100%; margin: 0; }
+body {
+  background: var(--panel); color: var(--text);
+  font-family: -apple-system, BlinkMacSystemFont, "PingFang TC", "Noto Sans TC", "Microsoft JhengHei", system-ui, sans-serif;
+  font-size: 13px; line-height: 1.4; -webkit-font-smoothing: antialiased; font-variant-numeric: tabular-nums;
+  user-select: none; -webkit-user-select: none; cursor: default;
+}
+input, textarea, .selectable { user-select: text; -webkit-user-select: text; }
+button, input, select, textarea { font: inherit; color: inherit; }
+a { color: var(--accent-text); } a:hover { color: var(--accent-ink); }
+:focus-visible { outline: 2px solid var(--accent-bar); outline-offset: 2px; }
+h1, h2, p, dl, dd { margin: 0; }
+
+.mono { font-family: ui-monospace, "SF Mono", Menlo, Consolas, monospace; font-size: 12px; }
+.chip { padding: 3px 8px; border-radius: 6px; background: var(--line-soft); }
+.pill { padding: 1px 8px; border-radius: 999px; font-size: 12px; white-space: nowrap; }
+.pill.ok { background: var(--ok-bg); color: var(--ok); }
+.pill.larger { background: var(--warn-chip-bg); color: var(--warn-chip); }
+.pill.failed { background: var(--danger-chip-bg); color: var(--danger-text); }
+.pill.fmt { background: var(--accent-soft); color: var(--accent-ink); font-weight: 600; }
+
+.btn { cursor: pointer; min-height: 28px; padding: 0 12px; border-radius: 6px; border: 1px solid var(--line-ctl); background: var(--surface); }
+.btn:hover:not(:disabled) { filter: brightness(.95); }
+.btn:active:not(:disabled) { filter: brightness(.9); }
+.btn:disabled { cursor: default; opacity: .55; }
+.btn.small { min-height: 24px; padding: 0 10px; font-size: 12px; }
+.btn.primary { border: 0; background: var(--accent); color: var(--on-accent); font-weight: 600; }
+.btn.primary:disabled { background: var(--disabled-bg); color: var(--text-3); opacity: 1; }
+.btn.link { border: 0; background: none; padding: 0; min-height: 0; color: var(--accent-ink); font-weight: 600; text-decoration: underline; }
+
+.input { min-height: 30px; padding: 0 8px; border: 1px solid var(--line-ctl); border-radius: 6px; background: var(--surface); }
+
+.t { border-collapse: separate; border-spacing: 0; width: 100%; font-size: 12.5px; }
+.t th { position: sticky; top: 0; z-index: 1; background: var(--panel); text-align: left; font-weight: 500; color: var(--text-2); padding: 6px 12px; border-bottom: 1px solid var(--line); white-space: nowrap; }
+.t td { padding: 6px 12px; border-bottom: 1px solid var(--line-soft); white-space: nowrap; }
+.t tbody tr:hover td { background: var(--hover); }
+.t .num { text-align: right; }
+
+.sw { appearance: none; -webkit-appearance: none; width: 34px; height: 20px; border-radius: 999px; background: var(--switch-off); position: relative; cursor: pointer; margin: 0; flex: none; transition: background .15s; }
+.sw::before { content: ""; position: absolute; top: 2px; left: 2px; width: 16px; height: 16px; border-radius: 50%; background: #fff; box-shadow: 0 1px 2px rgba(0,0,0,.3); transition: transform .15s; }
+.sw:checked { background: var(--accent); }
+.sw:checked::before { transform: translateX(14px); }
+.sw:disabled { cursor: default; opacity: .45; }
+@media (prefers-reduced-motion: reduce) { .sw, .sw::before { transition: none; } }
+
+.screen { height: 100%; display: flex; flex-direction: column; overflow: hidden; }
+.toolbar { flex: none; display: flex; flex-wrap: wrap; align-items: center; gap: 8px 10px; padding: 8px 16px; background: var(--toolbar); border-bottom: 1px solid var(--line); }
+.statusbar { flex: none; display: flex; flex-wrap: wrap; align-items: center; gap: 4px 20px; min-height: 28px; padding: 0 16px; background: var(--bar); border-top: 1px solid var(--line-bar); font-size: 12px; color: var(--text-3); }
+.banner { padding: 10px 12px; border-radius: 8px; font-size: 12.5px; }
+.banner.warn { background: var(--warn-bg); border: 1px solid var(--warn-line); color: var(--warn-ink); }
+.banner.danger { background: var(--danger-bg); border: 1px solid var(--danger-line); color: var(--danger-text); }
+.section-title { font-size: 13px; font-weight: 600; }

@@ -1,0 +1,149 @@
+import { defineStore } from "pinia";
+import { computed, reactive, ref } from "vue";
+import { api, type FileResult, type JobOptions, type Layout, type Mode, type ProgressEvent, type ScanResult, type WhenLarger } from "../api/tauri";
+
+export type Step = "setup" | "progress" | "report";
+
+export interface ActiveFile {
+  path: string;
+  index: number;
+  total: number;
+  trial: string | null;
+}
+
+function emptyRun() {
+  return {
+    id: null as number | null,
+    total: 0,
+    copyTotal: 0,
+    copyDone: 0,
+    concurrency: 0,
+    outputRoot: null as string | null,
+    active: {} as Record<string, ActiveFile>,
+    results: [] as FileResult[],
+    startedAt: 0,
+    elapsedMs: 0,
+    done: false,
+    canceled: false,
+    cancelling: false,
+    error: null as string | null,
+  };
+}
+
+export const useJobStore = defineStore("job", () => {
+  const step = ref<Step>("setup");
+
+  // ---- 設定 ----
+  const sources = ref<string[]>([]);
+  const scan = ref<ScanResult | null>(null);
+  const scanning = ref(false);
+  const scanError = ref<string | null>(null);
+  const mode = ref<Mode>("copy");
+  const target = ref("");
+  const webp = ref(true);
+  const avif = ref(false); // AVIF 編碼器尚未接上（M1.5）
+  const layout = ref<Layout>("sideBySide");
+  const deleteOriginal = ref(false);
+  const concurrency = ref(4);
+  const whenLarger = ref<WhenLarger>("forceOutput");
+
+  api.cpuCount().then((n) => (concurrency.value = n)).catch(() => {});
+
+  async function setSources(paths: string[]) {
+    if (!paths.length) return;
+    scanning.value = true;
+    scanError.value = null;
+    try {
+      const result = await api.scanSources(paths);
+      sources.value = paths;
+      scan.value = result;
+      if (result.kind === "files") {
+        mode.value = "files";
+      } else {
+        if (mode.value === "files") mode.value = "copy";
+        target.value = `${result.root}-optimized`;
+      }
+    } catch (e) {
+      scanError.value = String(e);
+    } finally {
+      scanning.value = false;
+    }
+  }
+
+  const noFormat = computed(() => !webp.value && !avif.value);
+  const formatLabel = computed(() => [webp.value && "WebP", avif.value && "AVIF"].filter(Boolean).join(" + "));
+  const startBlocker = computed<string | null>(() => {
+    if (!scan.value) return "請先選擇來源";
+    if (scan.value.convertible === 0) return "沒有可轉檔的圖片";
+    if (noFormat.value) return "請至少開啟一種輸出格式";
+    if (mode.value === "copy" && !target.value.trim()) return "請選擇目標資料夾";
+    return null;
+  });
+
+  // ---- 執行 ----
+  const run = reactive(emptyRun());
+
+  function onEvent(e: ProgressEvent) {
+    switch (e.kind) {
+      case "jobStarted":
+        Object.assign(run, { total: e.total, copyTotal: e.copyTotal, concurrency: e.concurrency, outputRoot: e.outputRoot });
+        break;
+      case "copyProgress":
+        run.copyDone = e.done;
+        break;
+      case "fileStarted":
+        run.active[e.path] = { path: e.path, index: 0, total: 0, trial: null };
+        break;
+      case "trialStarted":
+        run.active[e.path] = { path: e.path, index: e.index, total: e.total, trial: e.name };
+        break;
+      case "fileDone":
+        delete run.active[e.result.path];
+        run.results.push(e.result);
+        break;
+      case "jobDone":
+        Object.assign(run, { done: true, canceled: e.canceled, elapsedMs: e.elapsedMs, error: e.error, active: {} });
+        if (!e.canceled && !e.error) step.value = "report";
+        break;
+    }
+  }
+
+  async function start() {
+    if (startBlocker.value) return;
+    Object.assign(run, emptyRun(), { startedAt: Date.now() });
+    const options: JobOptions = {
+      sources: sources.value,
+      target: mode.value === "copy" ? target.value.trim() : null,
+      mode: mode.value,
+      concurrency: Math.max(1, Math.floor(concurrency.value || 1)),
+      deleteOriginal: mode.value === "inPlace" && deleteOriginal.value,
+      outputLayout: layout.value,
+      whenLarger: whenLarger.value,
+    };
+    step.value = "progress";
+    try {
+      run.id = await api.startJob(options, onEvent);
+    } catch (e) {
+      Object.assign(run, { done: true, error: String(e) });
+    }
+  }
+
+  async function cancel() {
+    if (run.id === null || run.done) return;
+    run.cancelling = true;
+    await api.cancelJob(run.id);
+  }
+
+  /** 再轉一批：回設定頁並重新掃描（輸出檔已改變資料夾內容）。 */
+  async function restart() {
+    Object.assign(run, emptyRun());
+    step.value = "setup";
+    if (sources.value.length) await setSources(sources.value);
+  }
+
+  return {
+    step, sources, scan, scanning, scanError, mode, target, webp, avif, layout, deleteOriginal, concurrency, whenLarger,
+    noFormat, formatLabel, startBlocker, run,
+    setSources, start, cancel, restart,
+  };
+});

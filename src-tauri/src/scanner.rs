@@ -1,0 +1,355 @@
+//! 掃描：找出圖檔、分類為「轉檔」或「只複製」，並預先決定輸出檔名（含撞名處理）。
+
+use std::collections::{BTreeMap, HashSet};
+use std::path::{Path, PathBuf};
+
+use serde::Serialize;
+
+/// 會被掃到（複製模式會帶過去）的副檔名，同 cpwebp.sh。
+pub const IMAGE_EXTS: &[&str] = &[
+    "png", "jpg", "jpeg", "gif", "svg", "ico", "webp", "bmp", "tiff", "heic", "avif",
+];
+/// 第一版會轉檔的副檔名（與腳本相同）。
+pub const CONVERT_EXTS: &[&str] = &["png", "jpg", "jpeg"];
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub enum Action {
+    Convert,
+    Copy,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub enum SourceKind {
+    Folder,
+    Files,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Entry {
+    /// 相對路徑（`/` 分隔）。單一檔案模式為檔名。
+    pub rel_path: String,
+    #[serde(skip)]
+    pub abs_path: PathBuf,
+    /// 小寫副檔名。
+    pub ext: String,
+    pub size: u64,
+    pub action: Action,
+    /// 輸出與別的檔案撞名，已改用 `原檔名.webp`。
+    pub clash: bool,
+    /// 輸出 WebP 的相對路徑（僅轉檔項目）。
+    pub output_rel: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ScanResult {
+    pub kind: SourceKind,
+    /// 資料夾模式為來源資料夾；單一檔案模式為 None。
+    pub root: Option<String>,
+    pub entries: Vec<Entry>,
+    pub total: usize,
+    pub convertible: usize,
+    pub copy_only: usize,
+    pub bytes: u64,
+    /// 撞名的輸出（不含副檔名），例如 `icons/close`。
+    pub clash_groups: Vec<String>,
+}
+
+fn ext_of(path: &Path) -> Option<String> {
+    path.extension()
+        .and_then(|e| e.to_str())
+        .map(|e| e.to_ascii_lowercase())
+}
+
+fn is_hidden(name: &std::ffi::OsStr) -> bool {
+    name.to_str().is_some_and(|n| n.starts_with('.'))
+}
+
+/// 依輸入判斷：一個資料夾 → 資料夾模式；否則視為檔案清單。
+pub fn scan(paths: &[PathBuf]) -> Result<ScanResult, String> {
+    match paths {
+        [] => Err("沒有選擇任何來源".into()),
+        [one] if one.is_dir() => scan_folder(one),
+        many => {
+            if let Some(d) = many.iter().find(|p| p.is_dir()) {
+                return Err(format!("一次只能選一個資料夾，或多張圖片：{}", d.display()));
+            }
+            scan_files(many)
+        }
+    }
+}
+
+pub fn scan_folder(root: &Path) -> Result<ScanResult, String> {
+    if !root.is_dir() {
+        return Err(format!("不是資料夾：{}", root.display()));
+    }
+    let mut entries = Vec::new();
+    let walker = walkdir::WalkDir::new(root)
+        .sort_by_file_name()
+        .into_iter()
+        .filter_entry(|e| e.depth() == 0 || !is_hidden(e.file_name()));
+    for item in walker {
+        let item = item.map_err(|e| format!("讀取資料夾失敗：{e}"))?;
+        if !item.file_type().is_file() {
+            continue;
+        }
+        let Some(ext) = ext_of(item.path()) else {
+            continue;
+        };
+        if !IMAGE_EXTS.contains(&ext.as_str()) {
+            continue;
+        }
+        let rel = item.path().strip_prefix(root).unwrap_or(item.path());
+        let rel_path = rel
+            .components()
+            .map(|c| c.as_os_str().to_string_lossy())
+            .collect::<Vec<_>>()
+            .join("/");
+        let size = item.metadata().map(|m| m.len()).unwrap_or(0);
+        entries.push(new_entry(rel_path, item.path().to_path_buf(), ext, size));
+    }
+    Ok(finish(
+        SourceKind::Folder,
+        Some(root.to_string_lossy().into()),
+        entries,
+    ))
+}
+
+pub fn scan_files(paths: &[PathBuf]) -> Result<ScanResult, String> {
+    let mut entries = Vec::new();
+    let mut seen = HashSet::new();
+    for p in paths {
+        let meta = std::fs::metadata(p).map_err(|e| format!("無法讀取 {}：{e}", p.display()))?;
+        let Some(ext) = ext_of(p).filter(|e| CONVERT_EXTS.contains(&e.as_str())) else {
+            continue;
+        };
+        if !seen.insert(p.clone()) {
+            continue;
+        }
+        let name = p
+            .file_name()
+            .map(|n| n.to_string_lossy().into_owned())
+            .unwrap_or_default();
+        entries.push(new_entry(name, p.clone(), ext, meta.len()));
+    }
+    if entries.is_empty() {
+        return Err("沒有可轉檔的圖片（目前支援 PNG、JPG）".into());
+    }
+    Ok(finish(SourceKind::Files, None, entries))
+}
+
+fn new_entry(rel_path: String, abs_path: PathBuf, ext: String, size: u64) -> Entry {
+    let action = if CONVERT_EXTS.contains(&ext.as_str()) {
+        Action::Convert
+    } else {
+        Action::Copy
+    };
+    Entry {
+        rel_path,
+        abs_path,
+        ext,
+        size,
+        action,
+        clash: false,
+        output_rel: None,
+    }
+}
+
+/// 決定輸出檔名。同一資料夾內「去掉副檔名後同名」的轉檔項目，或已存在同名 .webp 時，
+/// 第一個用 `name.webp`，其餘改用 `name.原副檔名.webp`。
+fn finish(kind: SourceKind, root: Option<String>, mut entries: Vec<Entry>) -> ScanResult {
+    // key：(輸出所在資料夾, 去副檔名後的檔名)；單一檔案模式以實際父資料夾區分。
+    let key_of = |e: &Entry| -> (String, String) {
+        let dir = match kind {
+            SourceKind::Folder => e
+                .rel_path
+                .rsplit_once('/')
+                .map(|(d, _)| d.to_string())
+                .unwrap_or_default(),
+            SourceKind::Files => e
+                .abs_path
+                .parent()
+                .map(|p| p.to_string_lossy().into_owned())
+                .unwrap_or_default(),
+        };
+        let file = e.rel_path.rsplit('/').next().unwrap_or(&e.rel_path);
+        let stem = file
+            .rsplit_once('.')
+            .map(|(s, _)| s)
+            .unwrap_or(file)
+            .to_lowercase();
+        (dir, stem)
+    };
+
+    let mut groups: BTreeMap<(String, String), Vec<usize>> = BTreeMap::new();
+    let mut existing_webp = HashSet::new();
+    for (i, e) in entries.iter().enumerate() {
+        match e.action {
+            Action::Convert => groups.entry(key_of(e)).or_default().push(i),
+            Action::Copy if e.ext == "webp" => {
+                existing_webp.insert(key_of(e));
+            }
+            Action::Copy => {}
+        }
+    }
+    // 單一檔案模式：旁邊已有同名 .webp 也算撞名
+    if kind == SourceKind::Files {
+        for e in &entries {
+            let webp = e.abs_path.with_extension("webp");
+            if webp.exists() {
+                existing_webp.insert(key_of(e));
+            }
+        }
+    }
+
+    let mut clash_groups = Vec::new();
+    for (key, idxs) in &groups {
+        let taken = existing_webp.contains(key);
+        let clash = taken || idxs.len() > 1;
+        if clash {
+            let first = &entries[idxs[0]].rel_path;
+            clash_groups.push(
+                first
+                    .rsplit_once('.')
+                    .map(|(s, _)| s)
+                    .unwrap_or(first)
+                    .to_string(),
+            );
+        }
+        for (n, &i) in idxs.iter().enumerate() {
+            let e = &mut entries[i];
+            let keep_short = n == 0 && !taken;
+            e.clash = clash;
+            let base = if keep_short {
+                e.rel_path
+                    .rsplit_once('.')
+                    .map(|(s, _)| s.to_string())
+                    .unwrap_or(e.rel_path.clone())
+            } else {
+                e.rel_path.clone()
+            };
+            e.output_rel = Some(format!("{base}.webp"));
+        }
+    }
+
+    let convertible = entries
+        .iter()
+        .filter(|e| e.action == Action::Convert)
+        .count();
+    ScanResult {
+        kind,
+        root,
+        total: entries.len(),
+        convertible,
+        copy_only: entries.len() - convertible,
+        bytes: entries.iter().map(|e| e.size).sum(),
+        clash_groups,
+        entries,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::fs;
+
+    fn tmpdir(name: &str) -> PathBuf {
+        let d = std::env::temp_dir().join(format!("cpwebp-scan-{name}-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&d);
+        fs::create_dir_all(&d).unwrap();
+        d
+    }
+
+    fn touch(root: &Path, rel: &str) {
+        let p = root.join(rel);
+        fs::create_dir_all(p.parent().unwrap()).unwrap();
+        fs::write(p, b"x").unwrap();
+    }
+
+    fn out(r: &ScanResult, rel: &str) -> Option<String> {
+        r.entries
+            .iter()
+            .find(|e| e.rel_path == rel)
+            .and_then(|e| e.output_rel.clone())
+    }
+
+    #[test]
+    fn classifies_and_skips_hidden_and_unknown() {
+        let d = tmpdir("classify");
+        for f in [
+            "a.png",
+            "b.JPG",
+            "sub/c.jpeg",
+            "logo.svg",
+            "notes.txt",
+            ".hidden/x.png",
+            ".DS_Store",
+        ] {
+            touch(&d, f);
+        }
+        let r = scan_folder(&d).unwrap();
+        let rels: Vec<_> = r.entries.iter().map(|e| e.rel_path.as_str()).collect();
+        assert_eq!(rels, ["a.png", "b.JPG", "logo.svg", "sub/c.jpeg"]);
+        assert_eq!((r.convertible, r.copy_only), (3, 1));
+        assert_eq!(out(&r, "sub/c.jpeg").as_deref(), Some("sub/c.webp"));
+        assert_eq!(out(&r, "logo.svg"), None);
+        fs::remove_dir_all(d).unwrap();
+    }
+
+    #[test]
+    fn same_stem_in_same_folder_clashes() {
+        // 已知問題 2：icon.png 與 icon.jpg 都會輸出 icon.webp
+        let d = tmpdir("clash");
+        for f in ["icons/close.jpg", "icons/close.png", "other/close.png"] {
+            touch(&d, f);
+        }
+        let r = scan_folder(&d).unwrap();
+        assert_eq!(
+            out(&r, "icons/close.jpg").as_deref(),
+            Some("icons/close.webp")
+        );
+        assert_eq!(
+            out(&r, "icons/close.png").as_deref(),
+            Some("icons/close.png.webp")
+        );
+        assert_eq!(
+            out(&r, "other/close.png").as_deref(),
+            Some("other/close.webp"),
+            "不同資料夾不算撞名"
+        );
+        assert_eq!(r.clash_groups, ["icons/close"]);
+        let outs: HashSet<_> = r
+            .entries
+            .iter()
+            .filter_map(|e| e.output_rel.clone())
+            .collect();
+        assert_eq!(outs.len(), r.convertible, "輸出路徑不可重複");
+        fs::remove_dir_all(d).unwrap();
+    }
+
+    #[test]
+    fn existing_webp_counts_as_clash() {
+        let d = tmpdir("existing");
+        touch(&d, "a.png");
+        touch(&d, "a.webp");
+        let r = scan_folder(&d).unwrap();
+        assert_eq!(out(&r, "a.png").as_deref(), Some("a.png.webp"));
+        fs::remove_dir_all(d).unwrap();
+    }
+
+    #[test]
+    fn files_mode_only_takes_convertible() {
+        let d = tmpdir("files");
+        touch(&d, "x.png");
+        touch(&d, "y.gif");
+        let r = scan(&[d.join("x.png"), d.join("y.gif")]).unwrap();
+        assert_eq!(r.kind, SourceKind::Files);
+        assert_eq!(r.entries.len(), 1);
+        assert_eq!(out(&r, "x.png").as_deref(), Some("x.webp"));
+        assert!(scan(&[d.join("y.gif")]).is_err());
+        fs::remove_dir_all(d).unwrap();
+    }
+}

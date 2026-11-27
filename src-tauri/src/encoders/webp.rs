@@ -1,0 +1,230 @@
+//! WebP 編碼：直接呼叫 libwebp 進階 API，結果留在記憶體，不寫暫存檔。
+
+use libwebp_sys as sys;
+use serde::{Deserialize, Serialize};
+
+use crate::source::SourceImage;
+
+/// 一組 WebP 編碼參數，對應 cwebp 的命令列旗標。
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "camelCase")]
+pub enum WebpParams {
+    /// `-q N -m 6 -sharp_yuv`
+    Lossy { quality: f32 },
+    /// `-near_lossless N`（cwebp 會隱含開啟 lossless，品質與 method 用預設 75／4）
+    NearLossless { level: i32 },
+    /// `-lossless -z N`
+    LosslessPreset { level: i32 },
+}
+
+impl WebpParams {
+    /// 等效的 cwebp 參數，供與腳本比對。
+    pub fn cwebp_args(&self) -> Vec<String> {
+        match *self {
+            WebpParams::Lossy { quality } => {
+                vec![
+                    "-q".into(),
+                    format!("{quality}"),
+                    "-m".into(),
+                    "6".into(),
+                    "-sharp_yuv".into(),
+                ]
+            }
+            WebpParams::NearLossless { level } => vec!["-near_lossless".into(), level.to_string()],
+            WebpParams::LosslessPreset { level } => {
+                vec!["-lossless".into(), "-z".into(), level.to_string()]
+            }
+        }
+    }
+
+    fn to_config(self) -> Result<sys::WebPConfig, String> {
+        let mut config =
+            sys::WebPConfig::new().map_err(|_| "WebPConfigInit 失敗（ABI 版本不符）")?;
+        match self {
+            WebpParams::Lossy { quality } => {
+                config.quality = quality;
+                config.method = 6;
+                config.use_sharp_yuv = 1;
+            }
+            WebpParams::NearLossless { level } => {
+                config.lossless = 1;
+                config.near_lossless = level;
+            }
+            WebpParams::LosslessPreset { level } => {
+                if unsafe { sys::WebPConfigLosslessPreset(&mut config, level) } == 0 {
+                    return Err(format!("無效的 lossless preset：{level}"));
+                }
+            }
+        }
+        if unsafe { sys::WebPValidateConfig(&config) } == 0 {
+            return Err(format!("參數不合法：{self:?}"));
+        }
+        Ok(config)
+    }
+}
+
+/// 試轉清單中的一項。
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct Trial {
+    pub name: String,
+    pub params: WebpParams,
+}
+
+/// `cpwebp.sh` 的預設試轉順序：PNG 先試無損，再依序試 lossy 與 near_lossless。
+pub fn script_trials(is_png: bool) -> Vec<Trial> {
+    let mut trials = Vec::new();
+    let t = |name: &str, params| Trial {
+        name: name.into(),
+        params,
+    };
+    if is_png {
+        trials.push(t("lossless", WebpParams::LosslessPreset { level: 9 }));
+    }
+    for q in [90.0, 95.0, 100.0, 85.0, 80.0] {
+        trials.push(t(&format!("lossy_{q}"), WebpParams::Lossy { quality: q }));
+    }
+    trials.push(t("near_95", WebpParams::NearLossless { level: 95 }));
+    trials.push(t("near_90", WebpParams::NearLossless { level: 90 }));
+    trials
+}
+
+/// 把整張原圖編成 WebP，回傳檔案位元組。
+pub fn encode(src: &SourceImage, params: WebpParams) -> Result<Vec<u8>, String> {
+    let config = params.to_config()?;
+    let mut picture = sys::WebPPicture::new().map_err(|_| "WebPPictureInit 失敗")?;
+    // 匯入為 ARGB，讓 RGB→YUV 轉換延到 WebPEncode 才做，sharp_yuv 才會生效（cwebp 同樣做法）。
+    picture.use_argb = 1;
+    picture.width = src.width as i32;
+    picture.height = src.height as i32;
+
+    let mut writer = std::mem::MaybeUninit::<sys::WebPMemoryWriter>::uninit();
+    unsafe { sys::WebPMemoryWriterInit(writer.as_mut_ptr()) };
+    let mut writer = unsafe { writer.assume_init() };
+
+    let result = unsafe {
+        let stride = (src.width * 4) as i32;
+        if sys::WebPPictureImportRGBA(&mut picture, src.rgba.as_ptr(), stride) == 0 {
+            Err("WebPPictureImportRGBA 失敗（記憶體不足？）".to_string())
+        } else {
+            picture.writer = Some(sys::WebPMemoryWrite);
+            picture.custom_ptr = (&mut writer as *mut sys::WebPMemoryWriter).cast();
+            if sys::WebPEncode(&config, &mut picture) == 0 {
+                Err(format!("WebPEncode 失敗，錯誤碼 {:?}", picture.error_code))
+            } else {
+                Ok(std::slice::from_raw_parts(writer.mem, writer.size).to_vec())
+            }
+        }
+    };
+
+    unsafe {
+        sys::WebPPictureFree(&mut picture);
+        sys::WebPMemoryWriterClear(&mut writer);
+    }
+    result
+}
+
+/// 把 WebP 解碼回 RGBA，供算 PSNR。
+pub fn decode_rgba(data: &[u8]) -> Result<(u32, u32, Vec<u8>), String> {
+    let (mut w, mut h) = (0i32, 0i32);
+    unsafe {
+        let ptr = sys::WebPDecodeRGBA(data.as_ptr(), data.len(), &mut w, &mut h);
+        if ptr.is_null() {
+            return Err("WebP 解碼失敗".into());
+        }
+        let len = (w as usize) * (h as usize) * 4;
+        let pixels = std::slice::from_raw_parts(ptr, len).to_vec();
+        sys::WebPFree(ptr.cast());
+        Ok((w as u32, h as u32, pixels))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::metrics::{Psnr, psnr_rgba, tier};
+
+    /// 64×48 漸層圖，可選帶半透明區塊。
+    fn gradient(with_alpha: bool) -> SourceImage {
+        let (w, h) = (64u32, 48u32);
+        let mut rgba = Vec::with_capacity((w * h * 4) as usize);
+        for y in 0..h {
+            for x in 0..w {
+                let a = if with_alpha && x < 16 { 128 } else { 255 };
+                rgba.extend_from_slice(&[(x * 4) as u8, (y * 5) as u8, ((x + y) * 2) as u8, a]);
+            }
+        }
+        SourceImage {
+            width: w,
+            height: h,
+            rgba,
+            has_alpha: with_alpha,
+        }
+    }
+
+    fn roundtrip(src: &SourceImage, params: WebpParams) -> (usize, Psnr) {
+        let data = encode(src, params).expect("編碼應成功");
+        assert_eq!(&data[0..4], b"RIFF");
+        assert_eq!(&data[8..12], b"WEBP");
+        let (w, h, px) = decode_rgba(&data).expect("解碼應成功");
+        assert_eq!((w, h), (src.width, src.height));
+        (data.len(), psnr_rgba(&src.rgba, &px).unwrap())
+    }
+
+    #[test]
+    fn lossless_preset_is_pixel_exact() {
+        for alpha in [false, true] {
+            let (_, psnr) = roundtrip(&gradient(alpha), WebpParams::LosslessPreset { level: 9 });
+            assert_eq!(psnr, Psnr::Inf, "alpha={alpha}");
+        }
+    }
+
+    #[test]
+    fn lossy_quality_keeps_reasonable_psnr() {
+        let src = gradient(true);
+        let (size_80, p80) = roundtrip(&src, WebpParams::Lossy { quality: 80.0 });
+        let (size_100, p100) = roundtrip(&src, WebpParams::Lossy { quality: 100.0 });
+        assert!(tier(p80) >= 30, "q80 psnr={p80}");
+        assert!(tier(p100) >= 35, "q100 psnr={p100}");
+        assert!(
+            size_80 <= size_100,
+            "q80 {size_80} 應不大於 q100 {size_100}"
+        );
+    }
+
+    #[test]
+    fn near_lossless_encodes() {
+        let (_, psnr) = roundtrip(&gradient(false), WebpParams::NearLossless { level: 90 });
+        assert!(tier(psnr) >= 35, "{psnr}");
+    }
+
+    #[test]
+    fn invalid_params_are_rejected() {
+        assert!(encode(&gradient(false), WebpParams::Lossy { quality: 150.0 }).is_err());
+        assert!(encode(&gradient(false), WebpParams::NearLossless { level: 200 }).is_err());
+    }
+
+    #[test]
+    fn script_trial_order() {
+        let names = |png| {
+            script_trials(png)
+                .into_iter()
+                .map(|t| t.name)
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(
+            names(true),
+            [
+                "lossless",
+                "lossy_90",
+                "lossy_95",
+                "lossy_100",
+                "lossy_85",
+                "lossy_80",
+                "near_95",
+                "near_90"
+            ]
+        );
+        assert_eq!(names(false).len(), 7);
+        assert_eq!(names(false)[0], "lossy_90");
+    }
+}

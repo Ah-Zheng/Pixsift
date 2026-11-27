@@ -1,0 +1,34 @@
+# cpwebp-desktop
+
+把 `cpwebp.sh`（批次複製圖片，以多組參數試轉並挑最佳 WebP）做成 Tauri 2 + Vue 3 + TypeScript 桌面應用。
+規劃筆記在 Obsidian Vault：`專案架構/cpwebp 桌面應用-架構規劃.md`。
+
+## 開發
+
+```bash
+npm install
+npm run tauri dev          # 開 App
+npm run dev                # 只開前端；用一般瀏覽器開 http://localhost:1420 會載入假後端（src/dev/mockBackend.ts）
+cd src-tauri && cargo test # Rust 單元與整合測試
+```
+
+## 與 cwebp 比對
+
+```bash
+cd src-tauri
+cargo run --release --example probe -- 圖1.png 圖2.jpg   # 每組試轉參數並排列出 Rust 版與 cwebp 的體積、PSNR、耗時
+```
+
+## 結構
+
+| 路徑 | 內容 |
+|---|---|
+| `src-tauri/src/source.rs` | 原圖解碼（每張只解碼一次） |
+| `src-tauri/src/encoders/webp.rs` | libwebp 編碼、試轉清單 |
+| `src-tauri/src/metrics.rs` | PSNR、Tier |
+| `src-tauri/src/select.rs` | 挑選與保底規則 |
+| `src-tauri/src/scanner.rs` | 掃描、分類、撞名處理 |
+| `src-tauri/src/job.rs` | 複製、工作池、取消、原子寫入、進度事件 |
+| `src-tauri/src/commands.rs` | Tauri commands |
+| `src/views/` | 設定、轉檔中、報告三個畫面 |
+| `src/stores/job.ts` | Pinia store |

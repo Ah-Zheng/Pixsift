@@ -1,0 +1,237 @@
+<script setup lang="ts">
+import { computed, ref } from "vue";
+import { save } from "@tauri-apps/plugin-dialog";
+import { revealItemInDir } from "@tauri-apps/plugin-opener";
+import SegmentedControl from "../components/SegmentedControl.vue";
+import FolderToggle from "../components/FolderToggle.vue";
+import { useJobStore } from "../stores/job";
+import { api, type FileResult, type Status } from "../api/tauri";
+import { buildTree, flatten, folderIds, leaves } from "../utils/tree";
+import { formatDuration, formatSize, qualityLabel, savedPct, toCsv, trialLabel } from "../utils/format";
+
+const store = useJobStore();
+const run = store.run;
+const results = computed(() => [...run.results].sort((a, b) => a.path.localeCompare(b.path)));
+
+const count = (s: Status) => results.value.filter((r) => r.status === s).length;
+const written = computed(() => results.value.filter((r) => r.written && r.outBytes !== null));
+const origTotal = computed(() => written.value.reduce((s, r) => s + r.origBytes, 0));
+const outTotal = computed(() => written.value.reduce((s, r) => s + (r.outBytes ?? 0), 0));
+const totalPct = computed(() => savedPct(origTotal.value, outTotal.value));
+const outBarW = computed(() => (origTotal.value ? Math.min(100, (outTotal.value / origTotal.value) * 100) : 0));
+
+type Filter = "all" | Status;
+const filter = ref<Filter>("all");
+const view = ref<"flat" | "tree">("flat");
+const filters = computed(() => [
+  { value: "all" as Filter, label: `全部 ${results.value.length}` },
+  { value: "ok" as Filter, label: `成功 ${count("ok")}` },
+  { value: "larger" as Filter, label: `體積變大 ${count("larger")}` },
+  { value: "failed" as Filter, label: `失敗 ${count("failed")}` },
+]);
+const views = [
+  { value: "flat" as const, label: "平面" },
+  { value: "tree" as const, label: "依資料夾" },
+];
+const shown = computed(() => results.value.filter((r) => filter.value === "all" || r.status === filter.value));
+
+function fileRow(r: FileResult, name: string, indent: number) {
+  const has = r.outBytes !== null;
+  const p = has ? savedPct(r.origBytes, r.outBytes!) : 0;
+  return {
+    key: r.path, folder: false as const, open: false, name, indent, count: "", result: r,
+    fmt: r.format === "webp" ? "WebP" : "AVIF",
+    orig: formatSize(r.origBytes),
+    out: has ? formatSize(r.outBytes!) + (r.written ? "" : "（未寫出）") : "—",
+    saved: has ? formatSize(r.origBytes - r.outBytes!) : "—",
+    pct: has ? `${p.toFixed(1)}%` : "—",
+    barW: r.status === "ok" ? Math.max(0, Math.min(100, p)) : null,
+    quality: qualityLabel(r.psnr), trial: trialLabel(r.trial),
+    status: r.status, note: "", noteTone: "",
+  };
+}
+
+const tree = computed(() => buildTree(shown.value, (r) => r.path));
+const collapsed = ref(new Set<string>());
+function toggle(id: string) {
+  const next = new Set(collapsed.value);
+  next.has(id) ? next.delete(id) : next.add(id);
+  collapsed.value = next;
+}
+
+const rows = computed(() => {
+  if (view.value === "flat") return shown.value.map((r) => fileRow(r, r.path, 0));
+  return flatten(tree.value, collapsed.value).map(({ node, depth, open }) => {
+    if (!node.children) return fileRow(node.item!, node.name, depth * 18 + 20);
+    const ls = leaves(node);
+    const w = ls.filter((r) => r.written && r.outBytes !== null);
+    const o = w.reduce((s, r) => s + r.origBytes, 0);
+    const u = w.reduce((s, r) => s + (r.outBytes ?? 0), 0);
+    const nFailed = ls.filter((r) => r.status === "failed").length;
+    const nLarger = ls.filter((r) => r.status === "larger").length;
+    const p = savedPct(o, u);
+    const parts = [nFailed && `${nFailed} 失敗`, nLarger && `${nLarger} 體積變大`].filter(Boolean);
+    return {
+      key: "dir:" + node.id, folder: true as const, open, name: node.name, indent: depth * 18, count: `${ls.length} 個檔案`, id: node.id,
+      result: null, fmt: "", orig: o ? formatSize(o) : "—", out: o ? formatSize(u) : "—", saved: o ? formatSize(o - u) : "—",
+      pct: o ? `${p.toFixed(1)}%` : "—", barW: o && p > 0 ? Math.min(100, p) : null, quality: "", trial: "",
+      status: null, note: parts.length ? parts.join("、") : "全部成功",
+      noteTone: nFailed ? "var(--danger)" : nLarger ? "var(--warn)" : "var(--ok)",
+    };
+  });
+});
+
+const statusText: Record<Status, string> = { ok: "成功", larger: "體積變大", failed: "失敗" };
+const exportError = ref<string | null>(null);
+
+async function exportCsv() {
+  exportError.value = null;
+  const path = await save({ defaultPath: "cpwebp-report.csv", filters: [{ name: "CSV", extensions: ["csv"] }] });
+  if (!path) return;
+  try {
+    await api.saveCsv(path, toCsv(results.value));
+  } catch (e) {
+    exportError.value = String(e);
+  }
+}
+
+async function reveal(path: string | null) {
+  if (path) await revealItemInDir(path).catch((e) => (exportError.value = String(e)));
+}
+const revealTarget = computed(() => written.value[0]?.outputPath ?? run.outputRoot);
+</script>
+
+<template>
+  <div class="screen">
+    <div class="toolbar" style="gap: 8px 16px">
+      <h1 style="font-size: 15px; font-weight: 600">{{ run.canceled ? "已取消" : "轉檔完成" }}</h1>
+      <span style="font-size: 12px; color: var(--text-2)">
+        {{ run.canceled ? `完成 ${results.length} / ${run.total} 張` : `共 ${results.length} 張` }}，耗時 {{ formatDuration(run.elapsedMs) }}
+      </span>
+      <div class="actions">
+        <button type="button" class="btn" style="min-height: 30px" :disabled="!revealTarget" @click="reveal(revealTarget)">在 Finder 顯示</button>
+        <button type="button" class="btn" style="min-height: 30px" :disabled="!results.length" @click="exportCsv">匯出 CSV</button>
+        <button type="button" class="btn primary" style="min-height: 30px; padding: 0 14px" @click="store.restart()">再轉一批</button>
+      </div>
+    </div>
+    <div v-if="exportError" role="alert" class="banner danger" style="margin: 8px 16px 0">{{ exportError }}</div>
+
+    <section aria-label="總計" class="summary">
+      <div class="totals">
+        <div class="saved">
+          <span style="color: var(--text-2)">共省下</span>
+          <span class="big">{{ formatSize(origTotal - outTotal) }}</span>
+          <span class="big-pct">{{ totalPct.toFixed(1) }}%</span>
+        </div>
+        <div class="bars">
+          <div class="bar-row">
+            <span class="bar-label">原始</span>
+            <div class="bar orig">{{ formatSize(origTotal) }}</div>
+          </div>
+          <div class="bar-row">
+            <span class="bar-label">輸出</span>
+            <div style="flex: 1 1 0; min-width: 0">
+              <div class="bar out" :style="{ width: outBarW + '%' }">{{ formatSize(outTotal) }}</div>
+            </div>
+          </div>
+        </div>
+      </div>
+      <dl class="counts">
+        <div><dt>成功</dt><dd>{{ count("ok") }}</dd></div>
+        <div><dt>體積變大</dt><dd style="color: var(--warn)">{{ count("larger") }}</dd></div>
+        <div><dt>失敗</dt><dd style="color: var(--danger)">{{ count("failed") }}</dd></div>
+      </dl>
+    </section>
+
+    <section aria-label="逐檔結果" class="results">
+      <div class="results-tools">
+        <SegmentedControl v-model="filter" :options="filters" label="依狀態篩選" />
+        <div v-if="view === 'tree'" style="display: flex; gap: 8px">
+          <button type="button" class="btn small" @click="collapsed = new Set()">全部展開</button>
+          <button type="button" class="btn small" @click="collapsed = new Set(folderIds(tree))">全部收合</button>
+        </div>
+        <SegmentedControl v-model="view" :options="views" label="檢視方式" style="margin-left: auto" />
+      </div>
+      <div class="scroll">
+        <table class="t" style="min-width: 960px">
+          <thead>
+            <tr>
+              <th scope="col">圖片路徑</th>
+              <th scope="col">格式</th>
+              <th scope="col" class="num">原始</th>
+              <th scope="col" class="num">輸出</th>
+              <th scope="col" class="num">減少</th>
+              <th scope="col" class="num">壓縮率</th>
+              <th scope="col">畫質</th>
+              <th scope="col">採用參數</th>
+              <th scope="col">狀態</th>
+            </tr>
+          </thead>
+          <tbody>
+            <tr v-for="r in rows" :key="r.key">
+              <td>
+                <div class="name" :style="{ paddingLeft: r.indent + 'px' }">
+                  <FolderToggle v-if="r.folder" :name="r.name" :open="r.open" :count="r.count" @toggle="toggle(r.id!)" />
+                  <button v-else-if="r.result?.outputPath" type="button" class="file-link mono" title="在 Finder 顯示輸出檔" @click="reveal(r.result.outputPath)">{{ r.name }}</button>
+                  <span v-else class="mono">{{ r.name }}</span>
+                </div>
+              </td>
+              <td>{{ r.fmt }}</td>
+              <td class="num">{{ r.orig }}</td>
+              <td class="num">{{ r.out }}</td>
+              <td class="num">{{ r.saved }}</td>
+              <td>
+                <div class="pct-cell">
+                  <span v-if="r.barW !== null" aria-hidden="true" class="mini"><span :style="{ width: r.barW + '%' }"></span></span>
+                  <span style="min-width: 44px; text-align: right">{{ r.pct }}</span>
+                </div>
+              </td>
+              <td>{{ r.quality }}</td>
+              <td style="color: var(--text-3)">{{ r.trial }}</td>
+              <td>
+                <span v-if="r.status" class="pill" :class="r.status" :title="r.result?.error ?? undefined">{{ statusText[r.status] }}</span>
+                <span v-if="r.status === 'failed' && r.result?.error" class="err">{{ r.result.error }}</span>
+                <span v-if="r.folder" :style="{ color: r.noteTone }">{{ r.note }}</span>
+              </td>
+            </tr>
+          </tbody>
+        </table>
+        <p v-if="!shown.length" style="padding: 24px 0; text-align: center; color: var(--text-2)">這個狀態沒有檔案</p>
+      </div>
+    </section>
+
+    <footer class="statusbar">
+      <span>顯示 <strong>{{ shown.length }}</strong> 筆</span>
+      <span v-if="run.outputRoot" class="mono" style="margin-left: auto; color: var(--text-2)">輸出：{{ run.outputRoot }}</span>
+    </footer>
+  </div>
+</template>
+
+<style scoped>
+.actions { margin-left: auto; display: flex; flex-wrap: wrap; gap: 8px; }
+.summary { flex: none; display: flex; flex-wrap: wrap; align-items: center; gap: 16px 48px; padding: 18px 20px; background: var(--surface); border-bottom: 1px solid var(--line); }
+.totals { flex: 1 1 420px; min-width: 0; display: flex; flex-direction: column; gap: 10px; }
+.saved { display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 10px; }
+.big { font-size: 28px; font-weight: 600; color: var(--accent-text); line-height: 1.1; }
+.big-pct { font-size: 15px; font-weight: 600; color: var(--accent-text); }
+.bars { display: flex; flex-direction: column; gap: 6px; }
+.bar-row { display: flex; align-items: center; gap: 10px; }
+.bar-label { flex: none; width: 32px; font-size: 12px; color: var(--text-2); }
+.bar { height: 22px; border-radius: 4px; display: flex; align-items: center; padding: 0 8px; font-size: 12px; font-weight: 600; }
+.bar.orig { flex: 1 1 0; min-width: 0; background: var(--track); justify-content: flex-end; }
+.bar.out { min-width: 72px; background: var(--accent); color: var(--on-accent); }
+.counts { flex: 0 1 220px; display: flex; flex-direction: column; gap: 4px; }
+.counts > div { display: flex; justify-content: space-between; gap: 16px; }
+.counts dt { color: var(--text-2); }
+.counts dd { font-weight: 600; }
+.results { flex: 1 1 0; min-height: 0; display: flex; flex-direction: column; background: var(--surface); }
+.results-tools { flex: none; display: flex; flex-wrap: wrap; align-items: center; gap: 8px 16px; padding: 10px 16px; }
+.scroll { flex: 1 1 0; min-height: 0; overflow: auto; border-top: 1px solid var(--line); }
+.name { display: flex; align-items: center; }
+.file-link { border: 0; background: none; padding: 0; cursor: pointer; text-align: left; }
+.file-link:hover { color: var(--accent-ink); text-decoration: underline; }
+.pct-cell { display: flex; align-items: center; justify-content: flex-end; gap: 8px; }
+.mini { display: inline-block; width: 56px; height: 6px; border-radius: 3px; background: var(--track); overflow: hidden; }
+.mini > span { display: block; height: 100%; background: var(--accent-bar); }
+.err { margin-left: 8px; color: var(--danger-text); font-size: 12px; }
+</style>
