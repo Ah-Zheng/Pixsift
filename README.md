@@ -6,9 +6,9 @@
 ## 開發
 
 ```bash
-npm install
-npm run tauri dev          # 開 App
-npm run dev                # 只開前端；用一般瀏覽器開 http://localhost:1420 會載入假後端（src/dev/mockBackend.ts）
+pnpm install
+pnpm tauri dev              # 開 App
+pnpm dev                    # 只開前端；用一般瀏覽器開 http://localhost:1420 會載入假後端（src/dev/mockBackend.ts）
 cd src-tauri && cargo test # Rust 單元與整合測試
 ```
 
