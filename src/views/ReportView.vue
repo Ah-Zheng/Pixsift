@@ -258,7 +258,7 @@ const revealTarget = computed(() => written.value[0]?.outputPath ?? run.outputRo
 .bar-label { flex: none; width: 36px; font-size: 12px; color: var(--text-2); }
 .bar { height: 22px; border-radius: 4px; display: flex; align-items: center; padding: 0 8px; font-size: 12px; font-weight: 600; }
 .bar.orig { flex: 1 1 0; min-width: 0; background: var(--track); justify-content: flex-end; }
-.bar.out { min-width: 72px; background: var(--accent); color: var(--on-accent); }
+.bar.out { min-width: 72px; justify-content: flex-end; background: var(--accent); color: var(--on-accent); }
 .counts { flex: 0 1 220px; display: flex; flex-direction: column; gap: 4px; }
 .counts > div { display: flex; justify-content: space-between; gap: 16px; }
 .counts dt { color: var(--text-2); }
