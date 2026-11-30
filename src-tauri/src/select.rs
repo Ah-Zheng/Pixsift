@@ -6,8 +6,7 @@
 //! 與 cpwebp.sh 不同：腳本拿到 Tier 40 就早停，這裡每組參數都試完，
 //! 才不會停在順序較前、但體積較大的 Tier 40 結果。
 //!
-//! 例外是「優先採用」的試轉（PNG 的 WebP 無損）：結果比原圖小就直接選它，不再試其他參數，
-//! 即使後面有更小、也到 Tier 40 的有損結果。見 `select_preferring`。
+//! 多段試轉（例如 WebP 的無損、有損品質搜尋、近無損）共用同一個 `Picker`，最後一起挑。
 //!
 //! 開啟「畫質下限」（`floor`）時，未達 Tier 40 的結果不參與 1、2；
 //! 全部都未達標就回傳 `BelowFloor`，交給呼叫端決定保留原圖或改用無損。
@@ -49,7 +48,7 @@ pub enum Selection {
 
 /// 規則 1、2 的累積器：收下每個結果，最後挑出比原圖小且 Tier 最高（同 Tier 取最小）者，
 /// 沒有比原圖小的就取體積最小的保底。
-struct Picker {
+pub struct Picker {
     orig_bytes: u64,
     floor: bool,
     best: Option<Candidate>,
@@ -67,7 +66,7 @@ fn psnr_value(p: Psnr) -> f64 {
 }
 
 impl Picker {
-    fn new(orig_bytes: u64, floor: bool) -> Self {
+    pub fn new(orig_bytes: u64, floor: bool) -> Self {
         Picker {
             orig_bytes,
             floor,
@@ -78,7 +77,15 @@ impl Picker {
         }
     }
 
-    fn offer(&mut self, cand: Candidate) {
+    /// 收下一次試轉的結果；`Err` 只記下錯誤訊息，全部失敗時回報最後一個。
+    pub fn take(&mut self, r: Result<Candidate, String>) {
+        match r {
+            Ok(c) => self.offer(c),
+            Err(e) => self.last_error = e,
+        }
+    }
+
+    pub fn offer(&mut self, cand: Candidate) {
         let size = cand.data.len();
         if self.floor && cand.tier < 40 {
             if self
@@ -103,7 +110,7 @@ impl Picker {
         }
     }
 
-    fn finish(self) -> Selection {
+    pub fn finish(self) -> Selection {
         match (self.best, self.fallback, self.rejected) {
             (Some(b), _, _) => Selection::Smaller(b),
             (None, Some(f), _) => Selection::Larger(f),
@@ -114,40 +121,16 @@ impl Picker {
 }
 
 /// 逐一跑完所有試轉再挑選（不早停）。`floor` 為畫質下限（Tier 40），`run` 回傳 `None` 代表已取消。
-pub fn select<I, F>(orig_bytes: u64, floor: bool, trials: I, run: F) -> Selection
+pub fn select<I, F>(orig_bytes: u64, floor: bool, trials: I, mut run: F) -> Selection
 where
     I: IntoIterator,
-    F: FnMut(I::Item) -> Option<Result<Candidate, String>>,
-{
-    select_preferring(orig_bytes, floor, trials, |_| false, run)
-}
-
-/// 同 `select`，但 `prefer` 為真的試轉只要比原圖小（開了下限時還要到 Tier 40），
-/// 就直接選它並停止，不跟其他結果比體積。不比原圖小時照常參與挑選（可當保底）。
-pub fn select_preferring<I, P, F>(
-    orig_bytes: u64,
-    floor: bool,
-    trials: I,
-    prefer: P,
-    mut run: F,
-) -> Selection
-where
-    I: IntoIterator,
-    P: Fn(&I::Item) -> bool,
     F: FnMut(I::Item) -> Option<Result<Candidate, String>>,
 {
     let mut picker = Picker::new(orig_bytes, floor);
     for trial in trials {
-        let preferred = prefer(&trial);
         match run(trial) {
             None => return Selection::Canceled,
-            Some(Err(e)) => picker.last_error = e,
-            Some(Ok(c)) => {
-                if preferred && (c.data.len() as u64) < orig_bytes && (!floor || c.tier == 40) {
-                    return Selection::Smaller(c);
-                }
-                picker.offer(c);
-            }
+            Some(r) => picker.take(r),
         }
     }
     picker.finish()
@@ -162,35 +145,37 @@ pub fn bisect_steps(n: usize) -> usize {
 /// 畫質大致隨品質上升，所以達標就往低找、未達標（或編碼失敗）就往高找。
 /// 試過的結果照規則 1、2 挑選，因此找不到 Tier 40 時仍取 Tier 最高的那份。
 /// `run` 收到品質與第幾次（從 1 起算），回傳 `None` 代表已取消。
-pub fn bisect<T: Copy, F>(orig_bytes: u64, floor: bool, levels: &[T], mut run: F) -> Selection
+pub fn bisect<T: Copy, F>(orig_bytes: u64, floor: bool, levels: &[T], run: F) -> Selection
 where
     F: FnMut(T, usize) -> Option<Result<Candidate, String>>,
 {
     let mut picker = Picker::new(orig_bytes, floor);
+    if bisect_into(&mut picker, levels, run).is_none() {
+        return Selection::Canceled;
+    }
+    picker.finish()
+}
+
+/// 同 `bisect`，但結果交給呼叫端的 `picker`，可與其他試轉一起挑選。取消時回傳 `None`。
+pub fn bisect_into<T: Copy, F>(picker: &mut Picker, levels: &[T], mut run: F) -> Option<()>
+where
+    F: FnMut(T, usize) -> Option<Result<Candidate, String>>,
+{
     let (mut lo, mut hi) = (0usize, levels.len());
     let mut step = 0;
     while lo < hi {
         let mid = lo + (hi - lo) / 2;
         step += 1;
-        let good = match run(levels[mid], step) {
-            None => return Selection::Canceled,
-            Some(Err(e)) => {
-                picker.last_error = e;
-                false
-            }
-            Some(Ok(c)) => {
-                let good = c.tier == 40;
-                picker.offer(c);
-                good
-            }
-        };
+        let r = run(levels[mid], step)?;
+        let good = matches!(&r, Ok(c) if c.tier == 40);
+        picker.take(r);
         if good {
             hi = mid;
         } else {
             lo = mid + 1;
         }
     }
-    picker.finish()
+    Some(())
 }
 
 #[cfg(test)]
@@ -365,52 +350,17 @@ mod tests {
     }
 
     #[test]
-    fn preferred_trial_wins_when_smaller() {
-        let cands = fake(&[("lossless", 900, f64::INFINITY), ("lossy", 300, 42.0)]);
-        let mut tried = Vec::new();
-        let sel = select_preferring(
-            1000,
-            false,
-            cands,
-            |c| c.trial == "lossless",
-            |c| {
-                tried.push(c.trial.clone());
-                Some(Ok(c))
-            },
-        );
-        assert!(matches!(sel, Selection::Smaller(_)));
-        assert_eq!(name(&sel), "lossless", "比原圖小就用，即使有損更小");
-        assert_eq!(tried, ["lossless"], "選定後不再試");
-    }
-
-    #[test]
-    fn preferred_trial_larger_than_original_falls_through() {
-        let cands = fake(&[("lossless", 1500, f64::INFINITY), ("lossy", 300, 42.0)]);
-        let sel = select_preferring(
-            1000,
-            true,
-            cands,
-            |c| c.trial == "lossless",
-            |c| Some(Ok(c)),
-        );
-        assert_eq!(name(&sel), "lossy", "無損比原圖大時改比其他結果");
-        let cands = fake(&[("lossless", 1500, f64::INFINITY), ("lossy", 1200, 42.0)]);
-        let sel = select_preferring(
-            1000,
-            false,
-            cands,
-            |c| c.trial == "lossless",
-            |c| Some(Ok(c)),
-        );
-        assert!(matches!(sel, Selection::Larger(_)));
-        assert_eq!(name(&sel), "lossy", "都比原圖大時照樣取最小的保底");
-    }
-
-    #[test]
-    fn preferred_trial_below_floor_is_not_taken() {
-        let cands = fake(&[("pref", 500, 38.0), ("other", 800, 41.0)]);
-        let sel = select_preferring(1000, true, cands, |c| c.trial == "pref", |c| Some(Ok(c)));
-        assert_eq!(name(&sel), "other");
+    fn bisect_into_shares_picker_with_other_trials() {
+        // 先收一份 Tier 40、體積 500 的結果，搜尋找到的 q80（800 B）不比它小，最後仍選先前那份
+        let mut picker = Picker::new(10_000, true);
+        picker.offer(Candidate::new("near", vec![0; 500], Psnr::Db(45.0)));
+        bisect_into(&mut picker, &[50, 60, 70, 80, 90], |q, _| {
+            Some(Ok(curve(q)))
+        })
+        .unwrap();
+        assert_eq!(name(&picker.finish()), "near");
+        let mut picker = Picker::new(10_000, true);
+        assert!(bisect_into(&mut picker, &[1, 2], |_: i32, _| None).is_none());
     }
 
     fn run_floor(orig: u64, cands: Vec<Candidate>) -> Selection {

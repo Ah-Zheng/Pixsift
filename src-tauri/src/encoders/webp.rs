@@ -70,7 +70,7 @@ pub struct Trial {
     pub params: WebpParams,
 }
 
-/// `cpwebp.sh` 的預設試轉順序：PNG 先試無損，再依序試 lossy 與 near_lossless。
+/// `cpwebp.sh` 的預設試轉順序（桌面版改用 `search_plan`，這份留給 probe 與腳本比對）：PNG 先試無損，再依序試 lossy 與 near_lossless。
 pub fn script_trials(is_png: bool) -> Vec<Trial> {
     let mut trials = Vec::new();
     let t = |name: &str, params| Trial {
@@ -86,6 +86,94 @@ pub fn script_trials(is_png: bool) -> Vec<Trial> {
     trials.push(t("near_95", WebpParams::NearLossless { level: 95 }));
     trials.push(t("near_90", WebpParams::NearLossless { level: 90 }));
     trials
+}
+
+/// 有損品質搜尋的範圍（整數，由低到高）。下限 50 與 AVIF 搜尋預設相同，避免低品質時的色塊。
+pub const LOSSY_MIN_QUALITY: i32 = 50;
+pub const LOSSY_MAX_QUALITY: i32 = 100;
+
+pub fn lossy_levels() -> Vec<i32> {
+    (LOSSY_MIN_QUALITY..=LOSSY_MAX_QUALITY).collect()
+}
+
+pub fn lossy_trial(quality: i32) -> Trial {
+    Trial {
+        name: format!("lossy_{quality}"),
+        params: WebpParams::Lossy {
+            quality: quality as f32,
+        },
+    }
+}
+
+/// WebP 無損（PNG 第一組試轉、未達 40 dB 時的改用無損）要壓多用力。
+/// 實測（docs/architecture.md「速度實測」）：`-z 9` 比 `-z 6` 慢約 20 倍，
+/// 體積一般只小 1%～2%，漸層或大色塊的截圖可小到一半。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum LosslessEffort {
+    /// `-lossless -z 6`
+    #[default]
+    Balanced,
+    /// `-lossless -z 9`（同 cpwebp.sh）
+    Smallest,
+}
+
+impl LosslessEffort {
+    pub fn level(self) -> i32 {
+        match self {
+            LosslessEffort::Balanced => 6,
+            LosslessEffort::Smallest => 9,
+        }
+    }
+
+    /// 試轉名稱，例如 `lossless_z6`。
+    pub fn name(self) -> String {
+        format!("lossless_z{}", self.level())
+    }
+
+    pub fn params(self) -> WebpParams {
+        WebpParams::LosslessPreset {
+            level: self.level(),
+        }
+    }
+}
+
+/// 桌面版的試轉計畫：PNG 先試無損（`lossless_z6`／`lossless_z9`，比原圖小且到 Tier 40 就直接採用），
+/// 再以整數品質二分搜尋有損（`lossy`，找 PSNR ≥ 40 的最低品質），PNG 最後試近無損（`near`）。
+/// 與 `script_trials`（腳本的固定 q80～q100）相比，能找到更低、剛好過 40 dB 的品質。
+/// JPG 不試近無損：照片用近無損的體積遠大於 40 dB 的有損，實測 17 張一次都沒被選中，卻佔 JPG 耗時約 2/3。
+pub struct SearchPlan {
+    pub lossless: Option<Trial>,
+    pub lossy: Vec<i32>,
+    pub near: Vec<Trial>,
+}
+
+pub fn search_plan(is_png: bool, effort: LosslessEffort) -> SearchPlan {
+    let t = |name: &str, params| Trial {
+        name: name.into(),
+        params,
+    };
+    SearchPlan {
+        lossless: is_png.then(|| t(&effort.name(), effort.params())),
+        lossy: lossy_levels(),
+        near: if is_png {
+            vec![
+                t("near_95", WebpParams::NearLossless { level: 95 }),
+                t("near_90", WebpParams::NearLossless { level: 90 }),
+            ]
+        } else {
+            Vec::new()
+        },
+    }
+}
+
+impl SearchPlan {
+    /// 最多要編碼幾次（進度顯示用；二分搜尋可能少跑一次）。
+    pub fn max_trials(&self) -> usize {
+        self.lossless.is_some() as usize
+            + crate::select::bisect_steps(self.lossy.len())
+            + self.near.len()
+    }
 }
 
 /// 把整張原圖編成 WebP，回傳檔案位元組。原圖有 ICC 描述檔時一併嵌入（體積含描述檔）。
@@ -321,5 +409,29 @@ mod tests {
         );
         assert_eq!(names(false).len(), 7);
         assert_eq!(names(false)[0], "lossy_90");
+    }
+
+    #[test]
+    fn search_plan_covers_integer_qualities() {
+        let png = search_plan(true, LosslessEffort::Balanced);
+        assert_eq!(
+            png.lossless.as_ref().map(|t| (t.name.as_str(), t.params)),
+            Some(("lossless_z6", WebpParams::LosslessPreset { level: 6 }))
+        );
+        assert_eq!(
+            search_plan(true, LosslessEffort::Smallest)
+                .lossless
+                .map(|t| t.params),
+            Some(WebpParams::LosslessPreset { level: 9 })
+        );
+        assert_eq!(png.lossy.first(), Some(&50));
+        assert_eq!(png.lossy.last(), Some(&100));
+        assert_eq!(png.lossy.len(), 51, "每一級整數品質");
+        assert_eq!(png.max_trials(), 1 + 6 + 2);
+        let jpg = search_plan(false, LosslessEffort::Smallest);
+        assert!(jpg.lossless.is_none());
+        assert!(jpg.near.is_empty(), "JPG 不試近無損");
+        assert_eq!(jpg.max_trials(), 6);
+        assert_eq!(lossy_trial(73).name, "lossy_73");
     }
 }

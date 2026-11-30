@@ -8,6 +8,8 @@ export type WhenLarger = "forceOutput" | "keepOriginal";
 /** 沒有結果達到 40 dB 時：keepOriginal 不輸出、lossless 改用無損。下限一律生效，寫出的檔案一定 ≥ 40 dB */
 export type BelowFloor = "keepOriginal" | "lossless";
 export type OutputFormat = "webp" | "avif";
+/** WebP 無損的壓縮力度（src-tauri/src/encoders/webp.rs 的 LosslessEffort）：balanced 為 -z 6、smallest 為 -z 9 */
+export type LosslessEffort = "balanced" | "smallest";
 /** AVIF 參數策略（src-tauri/src/encoders/avif.rs 的 AvifStrategy） */
 export type AvifStrategy = { kind: "fixed" } | { kind: "search"; minQuality: number; maxQuality: number };
 
@@ -46,6 +48,8 @@ export interface JobOptions {
   belowFloor: BelowFloor;
   outputFormats: OutputFormat[];
   avifStrategy: AvifStrategy;
+  /** WebP 無損的壓縮力度：PNG 的第一組試轉，與未達 40 dB 時改用的無損 */
+  webpLossless: LosslessEffort;
   /** 已轉過的格式不再轉 */
   skipConverted: boolean;
 }

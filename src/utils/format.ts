@@ -22,12 +22,14 @@ export function savedPct(orig: number, out: number): number {
 
 export const formatName = (f: OutputFormat) => (f === "webp" ? "WebP" : "AVIF");
 
-/** 試轉名稱 → 畫面文字：lossless → 無損 z9、lossy_90 → q90、near_95 → 近無損 95、avif_q80_s3_444 → q80 s3 4:4:4 */
+/** 試轉名稱 → 畫面文字：lossless_z6 → 無損 z6（舊名 lossless 為 z9）、lossy_90 → q90、near_95 → 近無損 95、avif_q80_s3_444 → q80 s3 4:4:4 */
 export function trialLabel(name: string | null): string {
   if (!name) return "—";
   const avif = name.match(/^avif_q(\d+)_s(\d+)_(\d)(\d)(\d)$/);
   if (avif) return `q${avif[1]} s${avif[2]} ${avif[3]}:${avif[4]}:${avif[5]}`;
   if (name === "lossless") return "無損 z9";
+  const lossless = name.match(/^lossless_z(\d+)$/);
+  if (lossless) return `無損 z${lossless[1]}`;
   const avifLossless = name.match(/^avif_lossless_s(\d+)$/);
   if (avifLossless) return `無損 s${avifLossless[1]}`;
   const lossy = name.match(/^lossy_(\d+)$/);

@@ -103,8 +103,9 @@ pub enum AvifStrategy {
     Search { min_quality: i32, max_quality: i32 },
 }
 
-/// 品質搜尋的級距。每 5 一級，範圍 50 到 95 時有 10 級，每張最多編碼 4 次。
-pub const SEARCH_STEP: i32 = 5;
+/// 品質搜尋的級距。每 1 一級，範圍 50 到 95 時有 46 級，每張最多編碼 6 次
+/// （原本每 5 一級最多 4 次，多 2 次換到剛好過 40 dB 的品質）。
+pub const SEARCH_STEP: i32 = 1;
 
 /// 品質搜尋要試的品質，由低到高；最高一級一定是 `max`。
 pub fn search_levels(min: i32, max: i32) -> Result<Vec<i32>, String> {
@@ -506,13 +507,9 @@ mod tests {
     fn search_levels_cover_range() {
         assert_eq!(
             search_levels(50, 95).unwrap(),
-            [50, 55, 60, 65, 70, 75, 80, 85, 90, 95]
+            (50..=95).collect::<Vec<_>>()
         );
-        assert_eq!(
-            search_levels(60, 72).unwrap(),
-            [60, 65, 70, 72],
-            "最高一級一定試到"
-        );
+        assert_eq!(search_levels(60, 63).unwrap(), [60, 61, 62, 63]);
         assert_eq!(search_levels(80, 80).unwrap(), [80]);
         assert!(search_levels(90, 50).is_err());
         assert!(search_levels(-1, 50).is_err());

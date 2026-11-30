@@ -11,7 +11,7 @@ use serde::{Deserialize, Serialize};
 use crate::encoders::{avif, webp};
 use crate::metrics::{Psnr, psnr_rgba};
 use crate::scanner::{self, Action, Entry, ScanResult, SourceKind};
-use crate::select::{Candidate, Selection, bisect, bisect_steps, select, select_preferring};
+use crate::select::{Candidate, Picker, Selection, bisect, bisect_into, bisect_steps, select};
 use crate::source::{self, SourceImage};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
@@ -92,6 +92,9 @@ pub struct JobOptions {
     /// AVIF 的參數策略，預設固定參數。
     #[serde(default)]
     pub avif_strategy: avif::AvifStrategy,
+    /// WebP 無損的壓縮力度（PNG 的第一組試轉與未達 40 dB 時的無損），預設平衡（`-z 6`）。
+    #[serde(default)]
+    pub webp_lossless: webp::LosslessEffort,
     /// 已轉過的格式不再轉：輸出位置已有檔案、同批會複製過去，或原圖旁已有同名輸出。
     #[serde(default = "yes")]
     pub skip_converted: bool,
@@ -663,31 +666,45 @@ fn select_format(
         })
     };
     let selection = match format {
-        Format::Webp => {
-            let trials = webp::script_trials(is_png);
-            let total = trials.len();
-            // PNG 多是截圖、介面、文字：無損比原圖小就用無損，不拿有損去換更小的體積
-            let prefer = |(_, t): &(usize, webp::Trial)| {
-                matches!(t.params, webp::WebpParams::LosslessPreset { .. })
+        Format::Webp => 'webp: {
+            let plan = webp::search_plan(is_png, ctx.opts.webp_lossless);
+            let total = plan.max_trials();
+            let mut index = 0;
+            let mut run = |t: webp::Trial| {
+                if ctx.canceled() {
+                    return None;
+                }
+                index += 1;
+                started(index, total, &t.name);
+                let name = t.name.clone();
+                let r = webp::encode(src, t.params).and_then(|data| {
+                    let (_, _, px) = webp::decode_rgba(&data)?;
+                    Ok(Candidate::new(t.name, data, psnr_rgba(&src.rgba, &px)?))
+                });
+                Some(track(&name, r))
             };
-            select_preferring(
-                e.size,
-                floor,
-                trials.into_iter().enumerate(),
-                prefer,
-                |(i, t)| {
-                    if ctx.canceled() {
-                        return None;
+            let mut picker = Picker::new(e.size, floor);
+            // PNG 多是截圖、介面、文字：無損比原圖小就用無損，不拿有損去換更小的體積
+            if let Some(t) = plan.lossless {
+                match run(t) {
+                    None => break 'webp Selection::Canceled,
+                    Some(Ok(c)) if (c.data.len() as u64) < e.size && c.tier == 40 => {
+                        break 'webp Selection::Smaller(c);
                     }
-                    started(i + 1, total, &t.name);
-                    let name = t.name.clone();
-                    let r = webp::encode(src, t.params).and_then(|data| {
-                        let (_, _, px) = webp::decode_rgba(&data)?;
-                        Ok(Candidate::new(t.name, data, psnr_rgba(&src.rgba, &px)?))
-                    });
-                    Some(track(&name, r))
-                },
-            )
+                    Some(r) => picker.take(r),
+                }
+            }
+            let searched = bisect_into(&mut picker, &plan.lossy, |q, _| run(webp::lossy_trial(q)));
+            if searched.is_none() {
+                break 'webp Selection::Canceled;
+            }
+            for t in plan.near {
+                match run(t) {
+                    None => break 'webp Selection::Canceled,
+                    Some(r) => picker.take(r),
+                }
+            }
+            picker.finish()
         }
         Format::Avif => {
             let params = avif::script_params(is_png);
@@ -751,11 +768,12 @@ fn select_format(
     }
     let (name, encoded) = match format {
         Format::Webp => {
-            let n = webp::script_trials(is_png).len() + 1;
-            started(n, n, "lossless");
-            let data = webp::encode(src, webp::WebpParams::LosslessPreset { level: 9 });
+            let n = webp::search_plan(is_png, ctx.opts.webp_lossless).max_trials() + 1;
+            let name = ctx.opts.webp_lossless.name();
+            started(n, n, &name);
+            let data = webp::encode(src, ctx.opts.webp_lossless.params());
             (
-                "lossless".to_string(),
+                name,
                 data.and_then(|d| webp::decode_rgba(&d).map(|px| (d, px.2))),
             )
         }
@@ -877,6 +895,7 @@ mod tests {
             below_floor: BelowFloor::Lossless,
             output_formats: vec![Format::Webp],
             avif_strategy: avif::AvifStrategy::Fixed,
+            webp_lossless: webp::LosslessEffort::Balanced,
             skip_converted: true,
         }
     }
@@ -961,8 +980,26 @@ mod tests {
     }
 
     #[test]
+    fn png_lossless_follows_effort_setting() {
+        for (effort, name) in [
+            (webp::LosslessEffort::Balanced, "lossless_z6"),
+            (webp::LosslessEffort::Smallest, "lossless_z9"),
+        ] {
+            let root = tmpdir(name);
+            write_png(&root.join("a.png"), 40, 30);
+            let o = JobOptions {
+                webp_lossless: effort,
+                ..opts(&root, None, Mode::InPlace)
+            };
+            let res = results(&collect(&o, &AtomicBool::new(false)));
+            assert_eq!(res[0].trials[0].name, name);
+            std::fs::remove_dir_all(root).unwrap();
+        }
+    }
+
+    #[test]
     fn every_trial_is_recorded_in_order() {
-        // JPG 的 WebP：7 組全部跑完，選中的那組在紀錄裡且數值一致
+        // JPG 的 WebP：有損品質二分搜尋的每一步（JPG 不試近無損）；選中的那組在紀錄裡且數值一致
         let root = tmpdir("trial-log");
         image::RgbImage::from_fn(32, 24, |x, y| {
             image::Rgb([(x * 8) as u8, (y * 10) as u8, 90])
@@ -973,11 +1010,12 @@ mod tests {
         let res = results(&collect(&o, &AtomicBool::new(false)));
         let r = &res[0];
         let names: Vec<_> = r.trials.iter().map(|t| t.name.as_str()).collect();
-        let expected: Vec<_> = webp::script_trials(false)
-            .into_iter()
-            .map(|t| t.name)
-            .collect();
-        assert_eq!(names, expected);
+        let plan = webp::search_plan(false, o.webp_lossless);
+        assert!(
+            !names.is_empty() && names.len() <= plan.max_trials(),
+            "{names:?}"
+        );
+        assert!(names.iter().all(|n| n.starts_with("lossy_")), "{names:?}");
         let chosen = r
             .trials
             .iter()
@@ -1241,9 +1279,9 @@ mod tests {
                 _ => None,
             })
             .collect();
-        assert!(!steps.is_empty() && steps.len() <= 4, "{steps:?}");
-        assert!(steps.iter().all(|s| s.1 == 4), "10 級最多 4 次：{steps:?}");
-        assert_eq!(steps[0].2, "avif_q75_s3_444", "第一次試中間那級");
+        assert!(!steps.is_empty() && steps.len() <= 6, "{steps:?}");
+        assert!(steps.iter().all(|s| s.1 == 6), "46 級最多 6 次：{steps:?}");
+        assert_eq!(steps[0].2, "avif_q73_s3_444", "第一次試中間那級");
         let r = &results(&ev)[0];
         assert_ne!(r.status, Status::Failed, "{r:?}");
         let trial = r.trial.as_deref().unwrap();

@@ -38,7 +38,8 @@ async function fakeJob(formats: OutputFormat[], avifSearch: boolean, send: (e: P
   const conv = entries.filter((e) => e.action === "convert");
   send({ kind: "jobStarted", total: conv.length, skipped: 0, copyTotal: entries.length, concurrency: 4, outputRoot: "/Users/demo/Projects/site/public/img-optimized" });
   for (let i = 1; i <= entries.length; i++) { send({ kind: "copyProgress", done: i, total: entries.length }); await sleep(40); }
-  const trials = ["lossless", "lossy_90", "lossy_95", "lossy_100"];
+  // 同後端的二分搜尋順序：WebP 有損 q50–100、AVIF q50–95，各最多 6 次
+  const webpSteps = (png: boolean) => (png ? ["lossless_z6"] : ["lossy_75", "lossy_62", "lossy_69", "lossy_66", "lossy_68", "lossy_67"]);
   for (const e of conv) {
     if (canceled) break;
     send({ kind: "fileStarted", path: e.relPath });
@@ -48,12 +49,13 @@ async function fakeJob(formats: OutputFormat[], avifSearch: boolean, send: (e: P
     for (const format of formats) {
       const isWebp = format === "webp";
       const [q, s, yuv] = e.ext === "png" ? [80, 3, "444"] : [75, 4, "420"];
-      const avifName = avifSearch ? `avif_q65_s${s}_${yuv}` : `avif_q${q}_s${s}_${yuv}`;
-      const searchQ = [75, 60, 65];
-      const steps = isWebp ? 2 : avifSearch ? 3 : 1;
+      const avifName = avifSearch ? `avif_q66_s${s}_${yuv}` : `avif_q${q}_s${s}_${yuv}`;
+      const searchQ = [73, 61, 67, 64, 66, 65];
+      const trials = webpSteps(e.ext === "png");
+      const steps = isWebp ? trials.length : avifSearch ? searchQ.length : 1;
       for (let t = 0; t < steps; t++) {
         const name = isWebp ? trials[t] : avifSearch ? `avif_q${searchQ[t]}_s${s}_${yuv}` : avifName;
-        send({ kind: "trialStarted", path: e.relPath, format, index: t + 1, total: isWebp ? 8 : avifSearch ? 4 : 1, name });
+        send({ kind: "trialStarted", path: e.relPath, format, index: t + 1, total: isWebp ? (e.ext === "png" ? 9 : 8) : avifSearch ? 6 : 1, name });
         await sleep(isWebp ? 250 : 400);
       }
       const out = larger ? Math.round(e.size * 1.1) : Math.round(e.size * (isWebp ? 0.45 : 0.32));
@@ -64,16 +66,16 @@ async function fakeJob(formats: OutputFormat[], avifSearch: boolean, send: (e: P
       const trialList: TrialRecord[] = failed
         ? [] // 同後端：解碼失敗時沒有試轉
         : isWebp && e.ext === "png"
-          ? [rec("lossless", 1, "inf")]
+          ? [rec("lossless_z6", 1, "inf")]
           : isWebp
-            ? [rec("lossy_90", 1, 41.3), rec("lossy_95", 1.6, 44.8), rec("lossy_100", 2.4, 48.2), rec("lossy_85", 0.8, 39.2), rec("lossy_80", 0.66, 38.1), rec("near_95", 3.1, 52.6), rec("near_90", 3.1, 52.6)]
+            ? [rec("lossy_75", 1.25, 43.1), rec("lossy_62", 0.8, 38.6), rec("lossy_69", 1.04, 40.6), rec("lossy_66", 0.94, 39.6), rec("lossy_68", 1, 40.2), rec("lossy_67", 0.97, 39.9)]
             : avifSearch
-              ? [rec(`avif_q75_s${s}_${yuv}`, 1.3, 43.0), rec(`avif_q60_s${s}_${yuv}`, 0.8, 38.9), rec(avifName, 1, 41.3)]
+              ? [[73, 1.2, 42.4], [61, 0.82, 38.9], [67, 1.03, 40.6], [64, 0.93, 39.6], [66, 1, 40.2], [65, 0.97, 39.9]].map(([sq, k, p]) => rec(`avif_q${sq}_s${s}_${yuv}`, k, p))
               : [rec(avifName, 1, 41.3)];
       results.push({
         path: e.relPath, format, status: failed ? "failed" : larger ? "larger" : "ok", written: !failed,
-        origBytes: e.size, outBytes: failed ? null : out, psnr: failed ? null : isWebp && e.ext === "png" ? "inf" : 41.3,
-        tier: failed ? null : 40, trial: failed ? null : isWebp ? (e.ext === "png" ? "lossless" : "lossy_90") : avifName,
+        origBytes: e.size, outBytes: failed ? null : out, psnr: failed ? null : isWebp && e.ext === "png" ? "inf" : isWebp || avifSearch ? 40.2 : 41.3,
+        tier: failed ? null : 40, trial: failed ? null : isWebp ? (e.ext === "png" ? "lossless_z6" : "lossy_68") : avifName,
         outputPath: failed ? null : `/tmp/${e.outputBase}.${format}`, sourcePath: e.absPath, sourceDeleted: false,
         error: failed ? "無法解碼：檔案內容不是有效的 JPEG" : null, trials: trialList,
       });

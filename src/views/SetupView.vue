@@ -12,7 +12,7 @@ import { formatSize } from "../utils/format";
 import { shortPath } from "../utils/path";
 
 const store = useJobStore();
-const { scan, mode, target, webp, avif, layout, deleteOriginal, concurrency, whenLarger, belowFloor, avifMode, avifMin, avifMax, skipConverted } = storeToRefs(store);
+const { scan, mode, target, webp, avif, layout, deleteOriginal, concurrency, whenLarger, belowFloor, avifMode, avifMin, avifMax, skipConverted, webpLossless } = storeToRefs(store);
 
 const isFiles = computed(() => scan.value?.kind === "files");
 const modeOptions = computed(() => [
@@ -117,7 +117,7 @@ const avifDesc = computed(() =>
     : "固定參數：PNG q80 s3 4:4:4、JPG q75 s4（編碼較慢）",
 );
 
-const trialOrder = "無損(PNG) → q90 → q95 → q100 → q85 → q80 → 近無損95 → 近無損90";
+const trialOrder = "PNG：無損 → 有損 q50–100 二分搜尋 → 近無損 95 → 近無損 90\nJPG：有損 q50–100 二分搜尋";
 </script>
 
 <template>
@@ -266,6 +266,13 @@ const trialOrder = "無損(PNG) → q90 → q95 → q100 → q85 → q80 → 近
                   <option value="keepOriginal">保留原圖，不輸出</option>
                 </select>
               </label>
+              <label class="field-label col">WebP 無損壓縮
+                <select v-model="webpLossless" class="input" style="padding: 0 6px">
+                  <option value="balanced">平衡（-z 6，快約 20 倍）</option>
+                  <option value="smallest">最小體積（-z 9，同 cpwebp.sh）</option>
+                </select>
+                <span class="desc">用在 PNG 的第一組試轉，與未達 40 dB 時改用的無損。最小體積一般只小 1%～2%，漸層或大色塊的截圖可小到一半</span>
+              </label>
               <label class="field-label col">WebP 試轉順序<textarea class="input" rows="2" readonly style="padding: 6px 8px; resize: vertical">{{ trialOrder }}</textarea></label>
               <label class="field-label col">AVIF 策略
                 <select v-model="avifMode" class="input" style="padding: 0 6px">
@@ -276,11 +283,11 @@ const trialOrder = "無損(PNG) → q90 → q95 → q100 → q85 → q80 → 近
               <fieldset v-if="avifMode === 'search'" class="range">
                 <legend class="field-label">AVIF 品質範圍</legend>
                 <div class="range-row">
-                  <label class="field-label col">最低<input v-model.number="avifMin" class="input" type="number" min="0" max="100" step="5" /></label>
+                  <label class="field-label col">最低<input v-model.number="avifMin" class="input" type="number" min="0" max="100" step="1" /></label>
                   <span aria-hidden="true" style="padding-top: 18px; color: var(--text-2)">–</span>
-                  <label class="field-label col">最高<input v-model.number="avifMax" class="input" type="number" min="0" max="100" step="5" /></label>
+                  <label class="field-label col">最高<input v-model.number="avifMax" class="input" type="number" min="0" max="100" step="1" /></label>
                 </div>
-                <p class="desc">每 5 一級二分搜尋，50–95 時每張最多編碼 4 次；速度與色彩取樣沿用固定參數。每一級都達不到 40 dB 時，依「畫質未達 40 dB 時」的設定處理。</p>
+                <p class="desc">以整數品質二分搜尋，50–95 時每張最多編碼 6 次；速度與色彩取樣沿用固定參數。每一級都達不到 40 dB 時，依「畫質未達 40 dB 時」的設定處理。</p>
                 <p v-if="store.avifRangeError" role="alert" style="font-size: 12px; color: var(--danger)">{{ store.avifRangeError }}</p>
               </fieldset>
             </div>

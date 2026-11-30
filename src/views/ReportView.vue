@@ -30,10 +30,15 @@ const totals = computed(() => {
     const out = w.reduce((s, r) => s + (r.outBytes ?? 0), 0);
     return { format: f, orig, out, pct: savedPct(orig, out) };
   });
-  const maxOrig = Math.max(0, ...list.map((t) => t.orig));
-  return list.map((t) => ({ ...t, barW: maxOrig ? Math.min(100, (t.out / maxOrig) * 100) : 0 }));
+  // 以原始與各輸出中最大者為基準，輸出變大時長條才會比原始長
+  const scale = Math.max(0, ...list.flatMap((t) => [t.orig, t.out]));
+  return list.map((t) => ({ ...t, grew: t.out > t.orig, barW: scale ? (t.out / scale) * 100 : 0 }));
 });
 const origTotal = computed(() => Math.max(0, ...totals.value.map((t) => t.orig)));
+const origBarW = computed(() => {
+  const scale = Math.max(origTotal.value, ...totals.value.map((t) => t.out));
+  return scale ? (origTotal.value / scale) * 100 : 100;
+});
 
 // 同一張圖有兩種格式的輸出大小時，標出較小的那份（一樣大就不標）
 const smaller = computed(() => {
@@ -255,21 +260,23 @@ const revealTarget = computed(() => written.value[0]?.outputPath ?? run.outputRo
     <section aria-label="總計" class="summary">
       <div class="totals">
         <div class="saved-list">
-          <div v-for="t in totals" :key="t.format" class="saved">
-            <span style="color: var(--text-2)">{{ totals.length > 1 ? `${formatName(t.format)} 省下` : "共省下" }}</span>
-            <span class="big">{{ formatSize(t.orig - t.out) }}</span>
-            <span class="big-pct">{{ t.pct.toFixed(1) }}%</span>
+          <div v-for="t in totals" :key="t.format" class="saved" :class="{ grew: t.grew }">
+            <span style="color: var(--text-2)">{{ totals.length > 1 ? `${formatName(t.format)} ` : "共" }}{{ t.grew ? "增加" : "省下" }}</span>
+            <span class="big">{{ formatSize(Math.abs(t.orig - t.out)) }}</span>
+            <span class="big-pct">{{ t.grew ? "+" : "" }}{{ Math.abs(t.pct).toFixed(1) }}%</span>
           </div>
         </div>
         <div class="bars">
           <div class="bar-row">
             <span class="bar-label">原始</span>
-            <div class="bar orig">{{ formatSize(origTotal) }}</div>
+            <div style="flex: 1 1 0; min-width: 0">
+              <div class="bar orig" :style="{ width: origBarW + '%' }">{{ formatSize(origTotal) }}</div>
+            </div>
           </div>
           <div v-for="t in totals" :key="t.format" class="bar-row">
             <span class="bar-label">{{ totals.length > 1 ? formatName(t.format) : "輸出" }}</span>
             <div style="flex: 1 1 0; min-width: 0">
-              <div class="bar out" :style="{ width: t.barW + '%' }">{{ formatSize(t.out) }}</div>
+              <div class="bar out" :class="{ grew: t.grew }" :style="{ width: t.barW + '%' }">{{ formatSize(t.out) }}</div>
             </div>
           </div>
         </div>
@@ -398,8 +405,10 @@ const revealTarget = computed(() => written.value[0]?.outputPath ?? run.outputRo
 .bar-row { display: flex; align-items: center; gap: 10px; }
 .bar-label { flex: none; width: 36px; font-size: 12px; color: var(--text-2); }
 .bar { height: 22px; border-radius: 4px; display: flex; align-items: center; padding: 0 8px; font-size: 12px; font-weight: 600; }
-.bar.orig { flex: 1 1 0; min-width: 0; background: var(--track); justify-content: flex-end; }
+.bar.orig { min-width: 72px; background: var(--track); justify-content: flex-end; }
 .bar.out { min-width: 72px; justify-content: flex-end; background: var(--accent); color: var(--on-accent); }
+.bar.out.grew { background: var(--warn-chip-bg); color: var(--warn-chip); box-shadow: inset 0 0 0 1px var(--warn-line); }
+.saved.grew .big, .saved.grew .big-pct { color: var(--warn); }
 .counts { flex: 0 1 220px; display: flex; flex-direction: column; gap: 4px; }
 .counts > div { display: flex; justify-content: space-between; gap: 16px; }
 .counts dt { color: var(--text-2); }
