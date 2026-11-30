@@ -104,6 +104,10 @@ pub struct FileResult {
     pub trial: Option<String>,
     /// 輸出檔絕對路徑，供「在 Finder 顯示」。
     pub output_path: Option<String>,
+    /// 原圖絕對路徑，供報告比對新舊圖。
+    pub source_path: String,
+    /// 原地模式勾了刪除原圖，且已刪掉（無法再比對原圖）。
+    pub source_deleted: bool,
     pub error: Option<String>,
 }
 
@@ -531,6 +535,8 @@ fn convert_one(ctx: &Ctx, root: Option<&Path>, e: &Entry, formats: &[Format]) ->
         tier: None,
         trial: None,
         output_path: None,
+        source_path: e.abs_path.to_string_lossy().into_owned(),
+        source_deleted: false,
         error: None,
     };
     let src = match source::load(&e.abs_path) {
@@ -563,10 +569,14 @@ fn convert_one(ctx: &Ctx, root: Option<&Path>, e: &Entry, formats: &[Format]) ->
             .iter()
             .filter_map(|r| r.output_path.as_deref())
             .all(|p| canon(Path::new(p)) != canon(&e.abs_path))
-        && let Err(err) = std::fs::remove_file(&e.abs_path)
     {
-        for r in &mut results {
-            r.error = Some(format!("已輸出，但刪除原圖失敗：{err}"));
+        match std::fs::remove_file(&e.abs_path) {
+            Ok(()) => results.iter_mut().for_each(|r| r.source_deleted = true),
+            Err(err) => {
+                for r in &mut results {
+                    r.error = Some(format!("已輸出，但刪除原圖失敗：{err}"));
+                }
+            }
         }
     }
     results
@@ -1042,7 +1052,14 @@ mod tests {
         assert_eq!(pf.delete_count, 1);
         assert_eq!(pf.output_root, None);
         let res = results(&collect(&o, &AtomicBool::new(false)));
-        assert!(res.iter().all(|r| r.written && r.error.is_none()));
+        assert!(
+            res.iter()
+                .all(|r| r.written && r.error.is_none() && r.source_deleted)
+        );
+        assert!(
+            res.iter()
+                .all(|r| Path::new(&r.source_path) == root.join("x.png"))
+        );
         assert!(root.join("x.webp").exists() && !root.join("x.png").exists());
         std::fs::remove_dir_all(root).unwrap();
     }
@@ -1069,7 +1086,7 @@ mod tests {
         o.delete_original = true;
         o.output_formats = vec![Format::Webp, Format::Avif];
         let res = results(&collect(&o, &AtomicBool::new(false)));
-        assert!(res.iter().all(|r| r.written), "{res:?}");
+        assert!(res.iter().all(|r| r.written && r.source_deleted), "{res:?}");
         assert!(!root.join("x.png").exists());
         assert!(root.join("x.webp").exists() && root.join("x.avif").exists());
         std::fs::remove_dir_all(root).unwrap();

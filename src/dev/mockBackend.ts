@@ -61,12 +61,56 @@ async function fakeJob(formats: OutputFormat[], avifSearch: boolean, send: (e: P
         path: e.relPath, format, status: failed ? "failed" : larger ? "larger" : "ok", written: !failed,
         origBytes: e.size, outBytes: failed ? null : out, psnr: failed ? null : isWebp && e.ext === "png" ? "inf" : 41.3,
         tier: failed ? null : 40, trial: failed ? null : isWebp ? (e.ext === "png" ? "lossless" : "lossy_90") : avifName,
-        outputPath: failed ? null : `/tmp/${e.outputBase}.${format}`, error: failed ? "無法解碼：檔案內容不是有效的 JPEG" : null,
+        outputPath: failed ? null : `/tmp/${e.outputBase}.${format}`, sourcePath: e.absPath, sourceDeleted: false,
+        error: failed ? "無法解碼：檔案內容不是有效的 JPEG" : null,
       });
     }
     send({ kind: "fileDone", path: e.relPath, results });
   }
   send({ kind: "jobDone", canceled, elapsedMs: Date.now() - t0, error: null });
+}
+
+/** 比對畫面用的假預覽：依路徑畫一張圖，輸出檔（.webp／.avif）用低畫質 JPEG 壓一次，差異看得出來 */
+async function fakePreview(path: string): Promise<ArrayBuffer> {
+  const rel = path.replace(/^.*\/img(-optimized)?\//, "").replace(/^\/tmp\//, "").replace(/(\.[a-z]+)+$/i, "");
+  const icon = rel.startsWith("icons/");
+  const [w, h] = icon ? [64, 64] : [1200, 800];
+  const c = document.createElement("canvas");
+  c.width = w;
+  c.height = h;
+  const g = c.getContext("2d")!;
+  const hue = [...rel].reduce((n, ch) => (n * 31 + ch.charCodeAt(0)) % 360, 7);
+  if (icon) {
+    g.strokeStyle = "#1F5A94";
+    g.lineWidth = 5;
+    g.lineCap = "round";
+    g.beginPath();
+    g.arc(27, 27, 16, 0, Math.PI * 2);
+    g.moveTo(39, 39);
+    g.lineTo(54, 54);
+    g.stroke();
+  } else {
+    const grad = g.createLinearGradient(0, 0, w, h);
+    grad.addColorStop(0, `hsl(${hue} 60% 30%)`);
+    grad.addColorStop(1, `hsl(${(hue + 120) % 360} 70% 70%)`);
+    g.fillStyle = grad;
+    g.fillRect(0, 0, w, h);
+    g.fillStyle = "#fff";
+    g.font = "600 72px -apple-system, sans-serif";
+    g.fillText(rel, 60, 140);
+    g.font = "12px -apple-system, sans-serif";
+    g.fillText("細字最容易看出壓縮痕跡：假後端的示範圖", 64, 180);
+    g.strokeStyle = "rgba(255,255,255,.6)";
+    for (let i = 0; i < 40; i++) {
+      g.beginPath();
+      g.moveTo(64, 220 + i * 3 + 0.5);
+      g.lineTo(560, 220 + i * 3 + 0.5);
+      g.stroke();
+    }
+  }
+  const lossy = /\.(webp|avif)$/.test(path) && !(icon && path.endsWith(".webp"));
+  const blob = await new Promise<Blob>((ok) => c.toBlob((b) => ok(b!), lossy ? "image/jpeg" : "image/png", path.endsWith(".avif") ? 0.5 : 0.3));
+  return blob.arrayBuffer();
 }
 
 export function installMockBackend() {
@@ -93,6 +137,7 @@ export function installMockBackend() {
       }
       case "start_job": fakeJob(a.options.outputFormats, a.options.avifStrategy?.kind === "search", (e) => a.onEvent.onmessage(e)); return 1;
       case "cancel_job": canceled = true; return null;
+      case "preview_image": return fakePreview(a.path);
       case "plugin:path|resolve_directory": return "/Users/demo";
       case "plugin:dialog|open": return "/Users/demo/Projects/site/public/img";
       case "plugin:event|listen": return 1;

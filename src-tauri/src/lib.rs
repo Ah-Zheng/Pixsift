@@ -2,6 +2,7 @@ pub mod commands;
 pub mod encoders;
 pub mod job;
 pub mod metrics;
+pub mod preview;
 pub mod scanner;
 pub mod select;
 pub mod source;
@@ -21,6 +22,7 @@ pub fn run() {
             commands::start_job,
             commands::cancel_job,
             commands::save_csv,
+            commands::preview_image,
         ])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");

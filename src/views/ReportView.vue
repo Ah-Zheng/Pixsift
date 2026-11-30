@@ -1,12 +1,14 @@
 <script setup lang="ts">
-import { computed, ref } from "vue";
+import { computed, nextTick, ref } from "vue";
 import { save } from "@tauri-apps/plugin-dialog";
 import { revealItemInDir } from "@tauri-apps/plugin-opener";
 import SegmentedControl from "../components/SegmentedControl.vue";
 import FolderToggle from "../components/FolderToggle.vue";
+import CompareViewer from "../components/CompareViewer.vue";
 import { useJobStore } from "../stores/job";
 import { api, type FileResult, type OutputFormat, type Status } from "../api/tauri";
 import { buildTree, flatten, folderIds, leaves, type TreeNode } from "../utils/tree";
+import { buildCompareItems, pairsOf, rowCompare, type CompareItem } from "../utils/compare";
 import { formatDuration, formatName, formatSize, qualityLabel, savedPct, toCsv, trialLabel } from "../utils/format";
 
 const store = useJobStore();
@@ -128,6 +130,7 @@ function fileRow(r: FileResult, name: string, indent: number) {
     barW: r.status === "ok" ? Math.max(0, Math.min(100, p)) : null,
     quality: qualityLabel(r.psnr), trial: trialLabel(r.trial),
     status: r.status, note: "", noteTone: "",
+    compare: rowCompare(r, compareByPath.value.get(r.path)),
   };
 }
 
@@ -168,11 +171,30 @@ const rows = computed(() => {
       result: null, fmt: "", smaller: false, orig: formatSize(o),
       out: hasOut ? formatSize(single!.u) : "—", saved: hasOut ? formatSize(single!.o - single!.u) : "—",
       pct: hasOut ? `${single!.p.toFixed(1)}%` : "—", barW: hasOut && single!.p > 0 ? Math.min(100, single!.p) : null, quality: "", trial: "",
-      status: null, note: parts.length ? parts.join("、") : "全部成功",
+      status: null, compare: null, note: parts.length ? parts.join("、") : "全部成功",
       noteTone: nFailed ? "var(--danger)" : nLarger ? "var(--warn)" : "var(--ok)",
     };
   });
 });
+
+// 比對新舊圖：清單照報告目前顯示的順序（篩選、排序、收合都算），只放看得了的圖
+const compareByPath = computed(() => new Map(buildCompareItems(results.value).map((it) => [it.path, it])));
+const viewer = ref<{ items: CompareItem[]; index: number; format: FileResult["format"] } | null>(null);
+let compareTrigger: HTMLElement | null = null;
+function openCompare(r: FileResult, e: Event) {
+  if (!rowCompare(r, compareByPath.value.get(r.path))?.enabled) return;
+  const visible = rows.value.flatMap((x) => (x.result ? [x.result] : []));
+  const items = buildCompareItems(visible).filter((it) => pairsOf(it).length);
+  const index = items.findIndex((it) => it.path === r.path);
+  if (index < 0) return;
+  compareTrigger = (e.currentTarget as HTMLElement | null)?.closest("tr")?.querySelector<HTMLElement>(".cmp-btn") ?? null;
+  viewer.value = { items, index, format: r.format };
+}
+async function closeCompare() {
+  viewer.value = null;
+  await nextTick();
+  compareTrigger?.focus();
+}
 
 const statusText: Record<Status, string> = { ok: "成功", larger: "體積變大", failed: "失敗" };
 const exportError = ref<string | null>(null);
@@ -195,7 +217,8 @@ const revealTarget = computed(() => written.value[0]?.outputPath ?? run.outputRo
 </script>
 
 <template>
-  <div class="screen">
+  <CompareViewer v-if="viewer" :items="viewer.items" :index="viewer.index" :format="viewer.format" @close="closeCompare" />
+  <div v-show="!viewer" class="screen">
     <div class="toolbar" style="gap: 8px 16px">
       <h1 style="font-size: 15px; font-weight: 600">{{ run.canceled ? "已取消" : "轉檔完成" }}</h1>
       <span style="font-size: 12px; color: var(--text-2)">
@@ -249,7 +272,7 @@ const revealTarget = computed(() => written.value[0]?.outputPath ?? run.outputRo
         <SegmentedControl v-model="view" :options="views" label="檢視方式" style="margin-left: auto" />
       </div>
       <div class="scroll">
-        <table class="t" style="min-width: 960px">
+        <table class="t" style="min-width: 1040px">
           <thead>
             <tr>
               <th v-for="c in columns" :key="c.key" scope="col" :class="{ num: c.num }" :aria-sort="ariaSort(c.key)">
@@ -257,10 +280,11 @@ const revealTarget = computed(() => written.value[0]?.outputPath ?? run.outputRo
                   {{ c.label }}<span aria-hidden="true" class="arrow">{{ sortKey !== c.key ? "↕" : sortDir === "asc" ? "↑" : "↓" }}</span>
                 </button>
               </th>
+              <th scope="col"><span class="sr-only">比對</span></th>
             </tr>
           </thead>
           <tbody>
-            <tr v-for="r in rows" :key="r.key">
+            <tr v-for="r in rows" :key="r.key" @dblclick="r.result && openCompare(r.result, $event)">
               <td>
                 <div class="name" :style="{ paddingLeft: r.indent + 'px' }">
                   <FolderToggle v-if="r.folder" :name="r.name" :open="r.open" :count="r.count" @toggle="toggle(r.id!)" />
@@ -284,6 +308,20 @@ const revealTarget = computed(() => written.value[0]?.outputPath ?? run.outputRo
                 <span v-if="r.status" class="pill" :class="r.status" :title="r.result?.error ?? undefined">{{ statusText[r.status] }}</span>
                 <span v-if="r.status === 'failed' && r.result?.error" class="err">{{ r.result.error }}</span>
                 <span v-if="r.folder" :style="{ color: r.noteTone }">{{ r.note }}</span>
+              </td>
+              <td>
+                <template v-if="r.compare">
+                  <button
+                    type="button"
+                    class="btn small cmp-btn"
+                    :disabled="!r.compare.enabled"
+                    :title="r.compare.enabled ? '在同一個畫面比對原圖與輸出' : r.compare.reason"
+                    @click="openCompare(r.result!, $event)"
+                  >
+                    <svg width="14" height="14" viewBox="0 0 16 16" aria-hidden="true"><path d="M1 8s2.6-5 7-5 7 5 7 5-2.6 5-7 5-7-5-7-5z" fill="none" stroke="currentColor" stroke-width="1.4" /><path d="M8 3v10" stroke="currentColor" stroke-width="1.4" /></svg>比對
+                  </button>
+                  <span v-if="!r.compare.enabled" class="why">{{ r.compare.reason }}</span>
+                </template>
               </td>
             </tr>
           </tbody>
@@ -332,5 +370,7 @@ const revealTarget = computed(() => written.value[0]?.outputPath ?? run.outputRo
 .sort .arrow { font-size: 11px; opacity: .35; }
 .sort:hover .arrow { opacity: .7; }
 .sort.active .arrow { opacity: 1; color: var(--accent-ink); }
+.cmp-btn { display: inline-flex; align-items: center; gap: 6px; }
+.why { margin-left: 8px; font-size: 12px; color: var(--text-2); }
 .err { margin-left: 8px; color: var(--danger-text); font-size: 12px; }
 </style>

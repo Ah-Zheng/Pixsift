@@ -6,9 +6,10 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 
 use tauri::State;
-use tauri::ipc::Channel;
+use tauri::ipc::{Channel, Response};
 
 use crate::job::{self, JobOptions, Preflight, ProgressEvent};
+use crate::preview;
 use crate::scanner::{self, ScanResult};
 
 #[derive(Default)]
@@ -81,4 +82,14 @@ pub fn save_csv(path: String, content: String) -> Result<(), String> {
     let mut bytes = "\u{feff}".as_bytes().to_vec();
     bytes.extend_from_slice(content.as_bytes());
     std::fs::write(&path, bytes).map_err(|e| format!("儲存失敗：{e}"))
+}
+
+/// 報告比對用的預覽圖（PNG 位元組，不經 JSON）。原圖與 WebP、AVIF 輸出都轉成 PNG，
+/// 舊版 macOS 的 WebView 不支援 WebP／AVIF 也能看。
+#[tauri::command]
+pub async fn preview_image(path: String) -> Result<Response, String> {
+    tauri::async_runtime::spawn_blocking(move || preview::render(&PathBuf::from(path)))
+        .await
+        .map_err(|e| e.to_string())?
+        .map(Response::new)
 }

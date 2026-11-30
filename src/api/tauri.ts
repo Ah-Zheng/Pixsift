@@ -79,6 +79,10 @@ export interface FileResult {
   tier: number | null;
   trial: string | null;
   outputPath: string | null;
+  /** 原圖絕對路徑，供報告比對新舊圖 */
+  sourcePath: string;
+  /** 原地模式勾了刪除原圖且已刪掉 */
+  sourceDeleted: boolean;
   error: string | null;
 }
 
@@ -102,4 +106,6 @@ export const api = {
   },
   cancelJob: (id: number) => invoke<void>("cancel_job", { id }),
   saveCsv: (path: string, content: string) => invoke<void>("save_csv", { path, content }),
+  /** 原圖或輸出轉成的 PNG，給比對畫面顯示 */
+  previewImage: (path: string) => invoke<ArrayBuffer>("preview_image", { path }),
 };
