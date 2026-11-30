@@ -110,6 +110,11 @@ impl Picker {
         }
     }
 
+    /// 是否已有比原圖小、且（開了畫質下限時）到 Tier 40 的結果，也就是 `finish` 會回傳 `Smaller`。
+    pub fn has_smaller(&self) -> bool {
+        self.best.is_some()
+    }
+
     pub fn finish(self) -> Selection {
         match (self.best, self.fallback, self.rejected) {
             (Some(b), _, _) => Selection::Smaller(b),
@@ -359,6 +364,15 @@ mod tests {
         })
         .unwrap();
         assert_eq!(name(&picker.finish()), "near");
+
+        // has_smaller：未達標或比原圖大的結果都不算
+        let mut picker = Picker::new(1000, true);
+        picker.offer(Candidate::new("low", vec![0; 100], Psnr::Db(37.0)));
+        picker.offer(Candidate::new("big", vec![0; 2000], Psnr::Db(45.0)));
+        assert!(!picker.has_smaller());
+        picker.offer(Candidate::new("ok", vec![0; 900], Psnr::Db(42.0)));
+        assert!(picker.has_smaller());
+
         let mut picker = Picker::new(10_000, true);
         assert!(bisect_into(&mut picker, &[1, 2], |_: i32, _| None).is_none());
     }

@@ -117,7 +117,7 @@ const avifDesc = computed(() =>
     : "固定參數：PNG q80 s3 4:4:4、JPG q75 s4（編碼較慢）",
 );
 
-const trialOrder = "PNG：無損 → 有損 q50–100 二分搜尋 → 近無損 95 → 近無損 90\nJPG：有損 q50–100 二分搜尋";
+const trialOrder = "PNG：無損 → 有損 q50–100 二分搜尋 → 近無損 0–80 二分搜尋\nJPG：有損 q50–100 二分搜尋（未達 40 dB 或比原圖大時，再試近無損 0–80 二分搜尋）";
 </script>
 
 <template>

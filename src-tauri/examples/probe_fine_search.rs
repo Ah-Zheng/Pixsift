@@ -49,9 +49,11 @@ fn webp_new(src: &SourceImage, orig: u64, is_png: bool, n: &mut usize) -> Select
         *n += 1;
         Some(webp_run(src, webp::lossy_trial(q)))
     });
-    for t in plan.near {
-        *n += 1;
-        picker.take(webp_run(src, t));
+    if plan.near_always || !picker.has_smaller() {
+        bisect_into(&mut picker, &plan.near, |l, _| {
+            *n += 1;
+            Some(webp_run(src, webp::near_trial(l)))
+        });
     }
     picker.finish()
 }

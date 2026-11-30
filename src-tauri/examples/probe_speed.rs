@@ -120,11 +120,12 @@ fn webp_flow(src: &SourceImage, orig: u64, is_png: bool, o: Opt, n: &mut usize) 
             }
         }
     }
-    if is_png || o.near_for_jpg {
-        for t in plan.near {
+    // near_for_jpg：JPG 也一律試近無損（舊流程）；否則同 job.rs，只在沒有達標結果時補跑
+    if plan.near_always || o.near_for_jpg || !picker.has_smaller() {
+        bisect_into(&mut picker, &plan.near, |l, _| {
             *n += 1;
-            picker.take(run_trial(src, t));
-        }
+            Some(run_trial(src, webp::near_trial(l)))
+        });
     }
     picker.finish()
 }

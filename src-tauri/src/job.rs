@@ -1,6 +1,6 @@
 //! 轉檔工作：複製、並行試轉、取消、原子寫入、進度事件。不依賴 Tauri，方便測試。
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::time::Instant;
@@ -668,14 +668,14 @@ fn select_format(
     let selection = match format {
         Format::Webp => 'webp: {
             let plan = webp::search_plan(is_png, ctx.opts.webp_lossless);
-            let total = plan.max_trials();
-            let mut index = 0;
-            let mut run = |t: webp::Trial| {
+            // JPG 補跑近無損時才把那幾次加進總數
+            let total = Cell::new(plan.max_trials());
+            let run = |t: webp::Trial| {
                 if ctx.canceled() {
                     return None;
                 }
-                index += 1;
-                started(index, total, &t.name);
+                let index = log.borrow().len() + 1;
+                started(index, total.get().max(index), &t.name);
                 let name = t.name.clone();
                 let r = webp::encode(src, t.params).and_then(|data| {
                     let (_, _, px) = webp::decode_rgba(&data)?;
@@ -685,7 +685,7 @@ fn select_format(
             };
             let mut picker = Picker::new(e.size, floor);
             // PNG 多是截圖、介面、文字：無損比原圖小就用無損，不拿有損去換更小的體積
-            if let Some(t) = plan.lossless {
+            if let Some(t) = plan.lossless.clone() {
                 match run(t) {
                     None => break 'webp Selection::Canceled,
                     Some(Ok(c)) if (c.data.len() as u64) < e.size && c.tier == 40 => {
@@ -694,14 +694,16 @@ fn select_format(
                     Some(r) => picker.take(r),
                 }
             }
-            let searched = bisect_into(&mut picker, &plan.lossy, |q, _| run(webp::lossy_trial(q)));
-            if searched.is_none() {
+            if bisect_into(&mut picker, &plan.lossy, |q, _| run(webp::lossy_trial(q))).is_none() {
                 break 'webp Selection::Canceled;
             }
-            for t in plan.near {
-                match run(t) {
-                    None => break 'webp Selection::Canceled,
-                    Some(r) => picker.take(r),
+            // 有損到不了 40 dB（例如 4:4:4 JPG 的彩色細字）或比原圖大時，先試近無損再考慮無損
+            if plan.near_always || !picker.has_smaller() {
+                if !plan.near_always {
+                    total.set(total.get() + plan.near_steps());
+                }
+                if bisect_into(&mut picker, &plan.near, |l, _| run(webp::near_trial(l))).is_none() {
+                    break 'webp Selection::Canceled;
                 }
             }
             picker.finish()
@@ -768,7 +770,7 @@ fn select_format(
     }
     let (name, encoded) = match format {
         Format::Webp => {
-            let n = webp::search_plan(is_png, ctx.opts.webp_lossless).max_trials() + 1;
+            let n = log.borrow().len() + 1;
             let name = ctx.opts.webp_lossless.name();
             started(n, n, &name);
             let data = webp::encode(src, ctx.opts.webp_lossless.params());
@@ -995,6 +997,50 @@ mod tests {
             assert_eq!(res[0].trials[0].name, name);
             std::fs::remove_dir_all(root).unwrap();
         }
+    }
+
+    /// 4:4:4 JPG 上每像素交錯的彩色細線（同 footer_bg.jpg 的金、紅細字）：WebP 有損固定 4:2:0，
+    /// q100 也到不了 40 dB。以前直接改用無損、比原圖大；現在先在近無損等級上找，比原圖小且 ≥ 40 dB。
+    #[test]
+    fn jpg_below_floor_tries_near_lossless_before_lossless() {
+        let root = tmpdir("jpg-near");
+        // 深色平滑底，每 8 列一條 1 像素寬的紅色橫線、每 6 行一條金色直線
+        let img = image::RgbImage::from_fn(192, 128, |x, y| {
+            if y % 8 == 3 {
+                [230, 30, 40].into()
+            } else if x % 6 == 2 {
+                [240, 200, 60].into()
+            } else {
+                [20 + (x / 16) as u8, 20, 24 + (y / 16) as u8].into()
+            }
+        });
+        let mut buf = Vec::new();
+        image::codecs::jpeg::JpegEncoder::new_with_quality(&mut buf, 90)
+            .encode_image(&img)
+            .unwrap();
+        std::fs::write(root.join("a.jpg"), &buf).unwrap();
+
+        let ev = collect(&opts(&root, None, Mode::InPlace), &AtomicBool::new(false));
+        let r = &results(&ev)[0];
+        let names: Vec<_> = r.trials.iter().map(|t| t.name.as_str()).collect();
+        let lossy: Vec<_> = r.trials.iter().filter(|t| t.name.starts_with("lossy_")).collect();
+        assert!(!lossy.is_empty() && lossy.iter().all(|t| t.tier < Some(40)), "{names:?}");
+        assert!(names.iter().any(|n| n.starts_with("near_")), "{names:?}");
+        assert!(r.trial.as_deref().is_some_and(|t| t.starts_with("near_")), "{r:?}");
+        assert_eq!((r.status, r.tier, r.written), (Status::Ok, Some(40), true), "{r:?}");
+        assert!(r.out_bytes.unwrap() < buf.len() as u64);
+
+        // 進度：補跑近無損後總數跟著加，index 連號且不超過 total
+        let steps: Vec<_> = ev
+            .iter()
+            .filter_map(|e| match e {
+                ProgressEvent::TrialStarted { index, total, .. } => Some((*index, *total)),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(steps.len(), names.len());
+        assert!(steps.iter().enumerate().all(|(i, &(n, t))| n == i + 1 && n <= t), "{steps:?}");
+        std::fs::remove_dir_all(root).unwrap();
     }
 
     #[test]

@@ -138,41 +138,57 @@ impl LosslessEffort {
     }
 }
 
-/// 桌面版的試轉計畫：PNG 先試無損（`lossless_z6`／`lossless_z9`，比原圖小且到 Tier 40 就直接採用），
-/// 再以整數品質二分搜尋有損（`lossy`，找 PSNR ≥ 40 的最低品質），PNG 最後試近無損（`near`）。
-/// 與 `script_trials`（腳本的固定 q80～q100）相比，能找到更低、剛好過 40 dB 的品質。
-/// JPG 不試近無損：照片用近無損的體積遠大於 40 dB 的有損，實測 17 張一次都沒被選中，卻佔 JPG 耗時約 2/3。
+/// 近無損要試的等級，由低到高（越低越小、失真越多）。
+/// libwebp 只取 `level / 20`（`VP8LNearLosslessBits`），0～19、20～39……各為同一級，
+/// 100 是完全無損，交給無損試轉。實測 20、30、39 輸出逐 byte 相同。
+pub const NEAR_LOSSLESS_LEVELS: [i32; 5] = [0, 20, 40, 60, 80];
+
+pub fn near_trial(level: i32) -> Trial {
+    Trial {
+        name: format!("near_{level}"),
+        params: WebpParams::NearLossless { level },
+    }
+}
+
+/// 桌面版的試轉計畫：
+/// 1. PNG 先試無損（`lossless_z6`／`lossless_z9`），比原圖小且到 Tier 40 就直接採用。
+/// 2. 以整數品質二分搜尋有損（`lossy`，找 PSNR ≥ 40 的最低品質）。
+/// 3. 在近無損等級上二分（`near`，找 ≥ 40 dB 的最低一級）。PNG 一律跑；JPG 只在前面
+///    沒有「比原圖小且 ≥ 40 dB」的結果時才跑（`near_always` 為 false）。
+///
+/// WebP 有損固定 4:2:0，4:4:4 的 JPG 配上彩色細字，q100 也可能只有 37 dB；
+/// 原本這時直接改用無損，體積常是原圖的 1.5 到 2 倍，近無損可在 40 dB 以上、比原圖小。
+/// JPG 平常不跑近無損：照片用近無損的體積遠大於 40 dB 的有損，實測 17 張一次都沒被選中。
 pub struct SearchPlan {
     pub lossless: Option<Trial>,
     pub lossy: Vec<i32>,
-    pub near: Vec<Trial>,
+    pub near: Vec<i32>,
+    pub near_always: bool,
 }
 
 pub fn search_plan(is_png: bool, effort: LosslessEffort) -> SearchPlan {
-    let t = |name: &str, params| Trial {
-        name: name.into(),
-        params,
-    };
     SearchPlan {
-        lossless: is_png.then(|| t(&effort.name(), effort.params())),
+        lossless: is_png.then(|| Trial {
+            name: effort.name(),
+            params: effort.params(),
+        }),
         lossy: lossy_levels(),
-        near: if is_png {
-            vec![
-                t("near_95", WebpParams::NearLossless { level: 95 }),
-                t("near_90", WebpParams::NearLossless { level: 90 }),
-            ]
-        } else {
-            Vec::new()
-        },
+        near: NEAR_LOSSLESS_LEVELS.to_vec(),
+        near_always: is_png,
     }
 }
 
 impl SearchPlan {
-    /// 最多要編碼幾次（進度顯示用；二分搜尋可能少跑一次）。
+    /// 一定會跑的部分最多要編碼幾次（進度顯示用；二分搜尋可能少跑一次）。
+    /// JPG 要補跑近無損時，再加上 `near_steps`。
     pub fn max_trials(&self) -> usize {
         self.lossless.is_some() as usize
             + crate::select::bisect_steps(self.lossy.len())
-            + self.near.len()
+            + if self.near_always { self.near_steps() } else { 0 }
+    }
+
+    pub fn near_steps(&self) -> usize {
+        crate::select::bisect_steps(self.near.len())
     }
 }
 
@@ -427,11 +443,31 @@ mod tests {
         assert_eq!(png.lossy.first(), Some(&50));
         assert_eq!(png.lossy.last(), Some(&100));
         assert_eq!(png.lossy.len(), 51, "每一級整數品質");
-        assert_eq!(png.max_trials(), 1 + 6 + 2);
+        assert!(png.near_always);
+        assert_eq!(png.near_steps(), 3);
+        assert_eq!(png.max_trials(), 1 + 6 + 3);
         let jpg = search_plan(false, LosslessEffort::Smallest);
         assert!(jpg.lossless.is_none());
-        assert!(jpg.near.is_empty(), "JPG 不試近無損");
+        assert!(!jpg.near_always, "JPG 只在沒有達標結果時才試近無損");
         assert_eq!(jpg.max_trials(), 6);
         assert_eq!(lossy_trial(73).name, "lossy_73");
+        assert_eq!(near_trial(20).name, "near_20");
+    }
+
+    /// 同一級內的等級輸出相同，所以 `NEAR_LOSSLESS_LEVELS` 每級只取一個。
+    #[test]
+    fn near_lossless_levels_are_distinct_steps() {
+        let mut seed = 3u32;
+        let mut src = gradient(false);
+        for px in src.rgba.as_chunks_mut::<4>().0 {
+            seed = seed.wrapping_mul(1_103_515_245).wrapping_add(12_345);
+            px[0] = px[0].wrapping_add((seed >> 27) as u8);
+        }
+        let enc = |level| encode(&src, WebpParams::NearLossless { level }).unwrap();
+        assert_eq!(enc(20), enc(39), "20～39 同一級");
+        assert_eq!(enc(80), enc(95), "舊的 near_95、near_90 其實同一級");
+        let sizes: Vec<_> = NEAR_LOSSLESS_LEVELS.iter().map(|&l| enc(l).len()).collect();
+        assert!(sizes.windows(2).all(|w| w[0] <= w[1]), "等級越低越小：{sizes:?}");
+        assert_ne!(sizes[0], sizes[4]);
     }
 }
