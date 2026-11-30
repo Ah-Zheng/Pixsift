@@ -88,8 +88,62 @@ pub fn script_trials(is_png: bool) -> Vec<Trial> {
     trials
 }
 
-/// 把整張原圖編成 WebP，回傳檔案位元組。
+/// 把整張原圖編成 WebP，回傳檔案位元組。原圖有 ICC 描述檔時一併嵌入（體積含描述檔）。
 pub fn encode(src: &SourceImage, params: WebpParams) -> Result<Vec<u8>, String> {
+    let data = encode_pixels(src, params)?;
+    match &src.icc {
+        Some(icc) => attach_icc(&data, icc),
+        None => Ok(data),
+    }
+}
+
+/// 用 libwebp mux 把 ICC 描述檔放進 `ICCP` chunk（會改成 VP8X 延伸格式，同 cwebp `-metadata icc`）。
+fn attach_icc(webp: &[u8], icc: &[u8]) -> Result<Vec<u8>, String> {
+    struct Mux(*mut sys::WebPMux);
+    impl Drop for Mux {
+        fn drop(&mut self) {
+            unsafe { sys::WebPMuxDelete(self.0) }
+        }
+    }
+    let ok = |r: sys::WebPMuxError, what: &str| {
+        if r == sys::WebPMuxError::WEBP_MUX_OK {
+            Ok(())
+        } else {
+            Err(format!("嵌入色彩描述檔失敗（{what}：{r:?}）"))
+        }
+    };
+    let mux = Mux(sys::WebPMuxNew());
+    if mux.0.is_null() {
+        return Err("WebPMuxNew 失敗（記憶體不足？）".into());
+    }
+    unsafe {
+        let image = sys::WebPData {
+            bytes: webp.as_ptr(),
+            size: webp.len(),
+        };
+        let profile = sys::WebPData {
+            bytes: icc.as_ptr(),
+            size: icc.len(),
+        };
+        // copy_data = 0：兩份資料在 Assemble 前都還活著，不必複製
+        ok(sys::WebPMuxSetImage(mux.0, &image, 0), "SetImage")?;
+        ok(
+            sys::WebPMuxSetChunk(mux.0, c"ICCP".as_ptr(), &profile, 0),
+            "SetChunk",
+        )?;
+        let mut out = sys::WebPData {
+            bytes: std::ptr::null(),
+            size: 0,
+        };
+        let r = sys::WebPMuxAssemble(mux.0, &mut out);
+        let result =
+            ok(r, "Assemble").map(|_| std::slice::from_raw_parts(out.bytes, out.size).to_vec());
+        sys::WebPFree(out.bytes.cast_mut().cast());
+        result
+    }
+}
+
+fn encode_pixels(src: &SourceImage, params: WebpParams) -> Result<Vec<u8>, String> {
     let config = params.to_config()?;
     let mut picture = sys::WebPPicture::new().map_err(|_| "WebPPictureInit 失敗")?;
     // 匯入為 ARGB，讓 RGB→YUV 轉換延到 WebPEncode 才做，sharp_yuv 才會生效（cwebp 同樣做法）。
@@ -159,6 +213,7 @@ mod tests {
             rgba,
             has_alpha: with_alpha,
             is_gray: false,
+            icc: None,
         }
     }
 
@@ -208,6 +263,33 @@ mod tests {
     fn near_lossless_encodes() {
         let (_, psnr) = roundtrip(&gradient(false), WebpParams::NearLossless { level: 90 });
         assert!(tier(psnr) >= 35, "{psnr}");
+    }
+
+    #[test]
+    fn icc_profile_is_embedded_without_changing_pixels() {
+        let icc = crate::source::tests::fake_icc(b"RGB ");
+        for alpha in [false, true] {
+            for params in [
+                WebpParams::LosslessPreset { level: 9 },
+                WebpParams::Lossy { quality: 90.0 },
+            ] {
+                let plain = gradient(alpha);
+                let tagged = SourceImage {
+                    icc: Some(icc.clone()),
+                    ..gradient(alpha)
+                };
+                let without = encode(&plain, params).unwrap();
+                let with = encode(&tagged, params).unwrap();
+                assert_eq!(&with[12..16], b"VP8X", "alpha={alpha} {params:?}");
+                let at = with
+                    .windows(4)
+                    .position(|w| w == b"ICCP")
+                    .expect("要有 ICCP chunk");
+                assert_eq!(&with[at + 8..at + 8 + icc.len()], &icc[..]);
+                assert_eq!(decode_rgba(&with).unwrap(), decode_rgba(&without).unwrap());
+                assert!(with.len() > without.len());
+            }
+        }
     }
 
     #[test]

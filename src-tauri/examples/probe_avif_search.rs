@@ -33,7 +33,11 @@ fn main() {
         let run = |p: AvifParams| {
             let data = encode(&src, p, yuv, threads)?;
             let (_, _, px) = decode_rgba(&data)?;
-            Ok(Candidate::new(p.name(yuv), data, psnr_rgba(&src.rgba, &px)?))
+            Ok(Candidate::new(
+                p.name(yuv),
+                data,
+                psnr_rgba(&src.rgba, &px)?,
+            ))
         };
         let show = |s: &Selection| match s {
             Selection::Smaller(c) | Selection::Larger(c) => {
@@ -43,13 +47,16 @@ fn main() {
         };
 
         let t = Instant::now();
-        let fixed = select(orig, [params], |p| Some(run(p)));
+        let fixed = select(orig, false, [params], |p| Some(run(p)));
         let fixed_ms = t.elapsed().as_millis();
         let mut count = 0;
         let t = Instant::now();
-        let search = bisect(orig, &levels, |q, _| {
+        let search = bisect(orig, false, &levels, |q, _| {
             count += 1;
-            Some(run(AvifParams { quality: q, ..params }))
+            Some(run(AvifParams {
+                quality: q,
+                ..params
+            }))
         });
         let search_ms = t.elapsed().as_millis();
         let (fa, fb, fp) = show(&fixed);

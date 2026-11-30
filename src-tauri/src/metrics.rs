@@ -24,9 +24,11 @@ impl std::fmt::Display for Psnr {
     }
 }
 
-/// 以 RGBA 四個通道合計算 PSNR，對應 cwebp `-print_psnr` 的 Total。
-/// 兩邊都完全透明（alpha 為 0）的像素看不見，只比 alpha、不比 RGB：
-/// 編碼器會改寫這些像素的 RGB 來縮小體積，算進去會讓無損變成「有損 16 dB」。
+/// 算 PSNR，平均只含實際比對到的通道，40 dB 才跟 ffmpeg、ImageMagick 量 RGB 的 40 dB 一致。
+/// - 原圖與輸出都完全不透明（JPG、無透明的 PNG）：只比 RGB。alpha 恆為 255、誤差恆為 0，
+///   算進平均會把誤差稀釋成 3/4，讓分數虛高約 1.25 dB。
+/// - 有透明度：比 RGBA 四個通道。兩邊都完全透明（alpha 為 0）的像素看不見，只比 alpha、不比 RGB：
+///   編碼器會改寫這些像素的 RGB 來縮小體積，算進去會讓無損變成「有損 16 dB」。
 pub fn psnr_rgba(original: &[u8], decoded: &[u8]) -> Result<Psnr, String> {
     if original.len() != decoded.len() || !original.len().is_multiple_of(4) {
         return Err(format!(
@@ -38,27 +40,29 @@ pub fn psnr_rgba(original: &[u8], decoded: &[u8]) -> Result<Psnr, String> {
     if original.is_empty() {
         return Err("影像沒有像素".into());
     }
-    let sq = |a: u8, b: u8| {
-        let d = a.abs_diff(b) as u64;
+    let (a, b) = (original.as_chunks::<4>().0, decoded.as_chunks::<4>().0);
+    let has_alpha = a.iter().chain(b).any(|p| p[3] != 255);
+    let sq = |x: u8, y: u8| {
+        let d = x.abs_diff(y) as u64;
         d * d
     };
-    let sse: u64 = original
-        .as_chunks::<4>()
-        .0
-        .iter()
-        .zip(decoded.as_chunks::<4>().0)
-        .map(|(a, b)| {
-            if a[3] == 0 && b[3] == 0 {
-                0
-            } else {
-                a.iter().zip(b).map(|(&x, &y)| sq(x, y)).sum()
+    let (mut sse, mut samples) = (0u64, 0u64);
+    for (p, q) in a.iter().zip(b) {
+        if p[3] == 0 && q[3] == 0 {
+            samples += 1; // 只比 alpha，兩邊都是 0
+        } else {
+            sse += (0..3).map(|c| sq(p[c], q[c])).sum::<u64>();
+            samples += 3;
+            if has_alpha {
+                sse += sq(p[3], q[3]);
+                samples += 1;
             }
-        })
-        .sum();
+        }
+    }
     if sse == 0 {
         return Ok(Psnr::Inf);
     }
-    let mse = sse as f64 / original.len() as f64;
+    let mse = sse as f64 / samples as f64;
     Ok(Psnr::Db(10.0 * (255.0f64 * 255.0 / mse).log10()))
 }
 
@@ -88,6 +92,17 @@ mod tests {
         // 每個樣本差 1 → MSE = 1 → PSNR = 20·log10(255) ≈ 48.13
         let a = vec![100u8; 16];
         let b = vec![101u8; 16];
+        let Psnr::Db(v) = psnr_rgba(&a, &b).unwrap() else {
+            panic!("應為有限值")
+        };
+        assert!((v - 48.1308).abs() < 1e-3, "{v}");
+    }
+
+    #[test]
+    fn opaque_images_ignore_alpha_channel() {
+        // 不透明時只平均 RGB：每個 RGB 樣本差 1 → MSE = 1，不會被恆為 0 的 alpha 稀釋成 0.75
+        let a = vec![100, 100, 100, 255, 100, 100, 100, 255];
+        let b = vec![101, 101, 101, 255, 101, 101, 101, 255];
         let Psnr::Db(v) = psnr_rgba(&a, &b).unwrap() else {
             panic!("應為有限值")
         };

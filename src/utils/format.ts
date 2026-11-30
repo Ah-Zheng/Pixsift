@@ -1,4 +1,4 @@
-import type { FileResult, OutputFormat, Psnr } from "../api/tauri";
+import type { FileResult, OutputFormat, Psnr, TrialRecord } from "../api/tauri";
 
 /** 位元組轉成易讀大小，負值保留正負號。 */
 export function formatSize(bytes: number): string {
@@ -28,11 +28,28 @@ export function trialLabel(name: string | null): string {
   const avif = name.match(/^avif_q(\d+)_s(\d+)_(\d)(\d)(\d)$/);
   if (avif) return `q${avif[1]} s${avif[2]} ${avif[3]}:${avif[4]}:${avif[5]}`;
   if (name === "lossless") return "無損 z9";
+  const avifLossless = name.match(/^avif_lossless_s(\d+)$/);
+  if (avifLossless) return `無損 s${avifLossless[1]}`;
   const lossy = name.match(/^lossy_(\d+)$/);
   if (lossy) return `q${lossy[1]}`;
   const near = name.match(/^near_(\d+)$/);
   if (near) return `近無損 ${near[1]}`;
   return name;
+}
+
+export type TrialTone = "chosen" | "warn" | "danger" | "muted";
+
+/** 報告展開試轉時，說明這組為什麼被採用或沒被採用。規則同 src-tauri/src/select.rs。 */
+export function trialVerdict(t: TrialRecord, r: FileResult): { text: string; tone: TrialTone } {
+  if (t.error) return { text: `失敗：${t.error}`, tone: "danger" };
+  if (r.status !== "failed" && t.name === r.trial) {
+    if (r.status === "belowFloor") return { text: "分數最高，但仍未達 40 dB，沒有寫出", tone: "warn" };
+    if (r.status === "larger") return { text: r.written ? "採用（全部比原圖大，取最小的）" : "最小的一組，但比原圖大，沒有寫出", tone: "chosen" };
+    return { text: "採用", tone: "chosen" };
+  }
+  if ((t.tier ?? 0) < 40) return { text: "未達 40 dB", tone: "warn" };
+  if (t.bytes !== null && t.bytes >= r.origBytes) return { text: "比原圖大", tone: "muted" };
+  return { text: "達標，但比採用的大", tone: "muted" };
 }
 
 export function qualityLabel(psnr: Psnr | null): string {

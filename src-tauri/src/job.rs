@@ -1,5 +1,6 @@
 //! 轉檔工作：複製、並行試轉、取消、原子寫入、進度事件。不依賴 Tauri，方便測試。
 
+use std::cell::RefCell;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::time::Instant;
@@ -10,7 +11,7 @@ use serde::{Deserialize, Serialize};
 use crate::encoders::{avif, webp};
 use crate::metrics::{Psnr, psnr_rgba};
 use crate::scanner::{self, Action, Entry, ScanResult, SourceKind};
-use crate::select::{Candidate, Selection, bisect, bisect_steps, select};
+use crate::select::{Candidate, Selection, bisect, bisect_steps, select, select_preferring};
 use crate::source::{self, SourceImage};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
@@ -59,6 +60,18 @@ pub enum WhenLarger {
     KeepOriginal,
 }
 
+/// 畫質下限（PSNR ≥ 40 dB，即 Tier 40）一律生效；沒有任何結果達到時怎麼辦。
+/// 不提供 cpwebp.sh 那種「照樣輸出低於 40 dB」的選項：寫出的檔案一定 ≥ 40 dB。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum BelowFloor {
+    /// 不輸出這個格式，保留原圖。
+    KeepOriginal,
+    /// 改用數學無損編碼，畫質一定達標，但體積可能比原圖大。
+    #[default]
+    Lossless,
+}
+
 #[derive(Debug, Clone, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct JobOptions {
@@ -70,6 +83,9 @@ pub struct JobOptions {
     pub delete_original: bool,
     pub output_layout: Layout,
     pub when_larger: WhenLarger,
+    /// 畫質下限（40 dB）沒達到時的處理；未傳時改用無損。
+    #[serde(default)]
+    pub below_floor: BelowFloor,
     /// 要輸出的格式，至少一種；同一張圖依 WebP、AVIF 的順序處理，原圖只解碼一次。
     #[serde(default = "default_formats")]
     pub output_formats: Vec<Format>,
@@ -86,6 +102,8 @@ pub struct JobOptions {
 pub enum Status {
     Ok,
     Larger,
+    /// 開了畫質下限且選「保留原圖」，沒有結果達到 40 dB，沒有寫出。
+    BelowFloor,
     Failed,
 }
 
@@ -109,6 +127,40 @@ pub struct FileResult {
     /// 原地模式勾了刪除原圖，且已刪掉（無法再比對原圖）。
     pub source_deleted: bool,
     pub error: Option<String>,
+    /// 這個格式跑過的每組試轉，依執行順序（含未達標改用無損的那次），供報告查看選擇依據。
+    pub trials: Vec<TrialRecord>,
+}
+
+/// 一次試轉的結果摘要（不含編碼資料）。成功時有體積與畫質，失敗時只有 `error`。
+#[derive(Debug, Clone, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TrialRecord {
+    pub name: String,
+    pub bytes: Option<u64>,
+    pub psnr: Option<Psnr>,
+    pub tier: Option<u8>,
+    pub error: Option<String>,
+}
+
+impl TrialRecord {
+    fn of(name: &str, r: &Result<Candidate, String>) -> Self {
+        match r {
+            Ok(c) => TrialRecord {
+                name: name.to_string(),
+                bytes: Some(c.data.len() as u64),
+                psnr: Some(c.psnr),
+                tier: Some(c.tier),
+                error: None,
+            },
+            Err(e) => TrialRecord {
+                name: name.to_string(),
+                bytes: None,
+                psnr: None,
+                tier: None,
+                error: Some(e.clone()),
+            },
+        }
+    }
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -538,6 +590,7 @@ fn convert_one(ctx: &Ctx, root: Option<&Path>, e: &Entry, formats: &[Format]) ->
         source_path: e.abs_path.to_string_lossy().into_owned(),
         source_deleted: false,
         error: None,
+        trials: Vec::new(),
     };
     let src = match source::load(&e.abs_path) {
         Ok(s) => s,
@@ -554,11 +607,15 @@ fn convert_one(ctx: &Ctx, root: Option<&Path>, e: &Entry, formats: &[Format]) ->
 
     let mut results = Vec::new();
     for &format in formats {
-        let Some(selection) = select_format(ctx, e, &src, format) else {
+        let Some((selection, trials)) = select_format(ctx, e, &src, format) else {
             return results; // 取消
         };
         let dest = output_path(ctx.opts, root, e, format);
-        results.push(finish_format(ctx, blank(format), selection, &dest));
+        let result = FileResult {
+            trials,
+            ..blank(format)
+        };
+        results.push(finish_format(ctx, result, selection, &dest));
     }
 
     if ctx.opts.mode == Mode::InPlace
@@ -582,9 +639,20 @@ fn convert_one(ctx: &Ctx, root: Option<&Path>, e: &Entry, formats: &[Format]) ->
     results
 }
 
-/// 跑某格式的試轉並挑選；取消時回傳 None。
-fn select_format(ctx: &Ctx, e: &Entry, src: &SourceImage, format: Format) -> Option<Selection> {
+/// 跑某格式的試轉並挑選，連同每組試轉的紀錄；取消時回傳 None。
+fn select_format(
+    ctx: &Ctx,
+    e: &Entry,
+    src: &SourceImage,
+    format: Format,
+) -> Option<(Selection, Vec<TrialRecord>)> {
     let is_png = e.ext == "png";
+    let floor = true; // 畫質下限一律生效，見 BelowFloor
+    let log = RefCell::new(Vec::new());
+    let track = |name: &str, r: Result<Candidate, String>| {
+        log.borrow_mut().push(TrialRecord::of(name, &r));
+        r
+    };
     let started = |index, total, name: &str| {
         (ctx.emit)(ProgressEvent::TrialStarted {
             path: e.rel_path.clone(),
@@ -598,16 +666,28 @@ fn select_format(ctx: &Ctx, e: &Entry, src: &SourceImage, format: Format) -> Opt
         Format::Webp => {
             let trials = webp::script_trials(is_png);
             let total = trials.len();
-            select(e.size, trials.into_iter().enumerate(), |(i, t)| {
-                if ctx.canceled() {
-                    return None;
-                }
-                started(i + 1, total, &t.name);
-                Some(webp::encode(src, t.params).and_then(|data| {
-                    let (_, _, px) = webp::decode_rgba(&data)?;
-                    Ok(Candidate::new(t.name, data, psnr_rgba(&src.rgba, &px)?))
-                }))
-            })
+            // PNG 多是截圖、介面、文字：無損比原圖小就用無損，不拿有損去換更小的體積
+            let prefer = |(_, t): &(usize, webp::Trial)| {
+                matches!(t.params, webp::WebpParams::LosslessPreset { .. })
+            };
+            select_preferring(
+                e.size,
+                floor,
+                trials.into_iter().enumerate(),
+                prefer,
+                |(i, t)| {
+                    if ctx.canceled() {
+                        return None;
+                    }
+                    started(i + 1, total, &t.name);
+                    let name = t.name.clone();
+                    let r = webp::encode(src, t.params).and_then(|data| {
+                        let (_, _, px) = webp::decode_rgba(&data)?;
+                        Ok(Candidate::new(t.name, data, psnr_rgba(&src.rgba, &px)?))
+                    });
+                    Some(track(&name, r))
+                },
+            )
         }
         Format::Avif => {
             let params = avif::script_params(is_png);
@@ -619,13 +699,18 @@ fn select_format(ctx: &Ctx, e: &Entry, src: &SourceImage, format: Format) -> Opt
             let yuv = avif::resolve_yuv(params.yuv, src, jpeg.as_deref());
             let encode = |p: avif::AvifParams| {
                 let name = p.name(yuv);
-                avif::encode(src, p, yuv, ctx.avif_threads).and_then(|data| {
+                let r = avif::encode(src, p, yuv, ctx.avif_threads).and_then(|data| {
                     let (_, _, px) = avif::decode_rgba(&data)?;
-                    Ok(Candidate::new(name, data, psnr_rgba(&src.rgba, &px)?))
-                })
+                    Ok(Candidate::new(
+                        name.clone(),
+                        data,
+                        psnr_rgba(&src.rgba, &px)?,
+                    ))
+                });
+                track(&name, r)
             };
             match ctx.opts.avif_strategy {
-                avif::AvifStrategy::Fixed => select(e.size, [params], |p| {
+                avif::AvifStrategy::Fixed => select(e.size, floor, [params], |p| {
                     if ctx.canceled() {
                         return None;
                     }
@@ -639,7 +724,7 @@ fn select_format(ctx: &Ctx, e: &Entry, src: &SourceImage, format: Format) -> Opt
                     // 範圍已在 normalized_formats 驗證過
                     let levels = avif::search_levels(min_quality, max_quality).unwrap_or_default();
                     let total = bisect_steps(levels.len());
-                    bisect(e.size, &levels, |quality, step| {
+                    bisect(e.size, floor, &levels, |quality, step| {
                         if ctx.canceled() {
                             return None;
                         }
@@ -651,7 +736,54 @@ fn select_format(ctx: &Ctx, e: &Entry, src: &SourceImage, format: Format) -> Opt
             }
         }
     };
-    (!matches!(selection, Selection::Canceled)).then_some(selection)
+    if matches!(selection, Selection::Canceled) {
+        return None;
+    }
+    if !(matches!(selection, Selection::BelowFloor(_))
+        && ctx.opts.below_floor == BelowFloor::Lossless)
+    {
+        return Some((selection, log.into_inner()));
+    }
+
+    // 沒有結果達到 40 dB：改用數學無損再編一次
+    if ctx.canceled() {
+        return None;
+    }
+    let (name, encoded) = match format {
+        Format::Webp => {
+            let n = webp::script_trials(is_png).len() + 1;
+            started(n, n, "lossless");
+            let data = webp::encode(src, webp::WebpParams::LosslessPreset { level: 9 });
+            (
+                "lossless".to_string(),
+                data.and_then(|d| webp::decode_rgba(&d).map(|px| (d, px.2))),
+            )
+        }
+        Format::Avif => {
+            let speed = avif::script_params(is_png).speed;
+            let name = avif::lossless_name(speed);
+            started(1, 1, &name);
+            let data = avif::encode_lossless(src, speed, ctx.avif_threads);
+            (
+                name,
+                data.and_then(|d| avif::decode_rgba(&d).map(|px| (d, px.2))),
+            )
+        }
+    };
+    let cand = encoded.and_then(|(data, px)| {
+        Ok(Candidate::new(
+            name.clone(),
+            data,
+            psnr_rgba(&src.rgba, &px)?,
+        ))
+    });
+    let cand = track(&name, cand);
+    let selection = match cand {
+        Err(err) => Selection::Failed(err),
+        Ok(c) if (c.data.len() as u64) < e.size => Selection::Smaller(c),
+        Ok(c) => Selection::Larger(c),
+    };
+    Some((selection, log.into_inner()))
 }
 
 /// 依挑選結果填報告並寫檔。
@@ -669,6 +801,8 @@ fn finish_format(
         }
         Selection::Smaller(c) => (c, Status::Ok),
         Selection::Larger(c) => (c, Status::Larger),
+        // 只有「保留原圖」會走到這裡（「改用無損」已在 select_format 換成無損結果）
+        Selection::BelowFloor(c) => (c, Status::BelowFloor),
     };
     result.status = status;
     result.out_bytes = Some(cand.data.len() as u64);
@@ -676,7 +810,9 @@ fn finish_format(
     result.tier = Some(cand.tier);
     result.trial = Some(cand.trial.clone());
 
-    if status == Status::Larger && ctx.opts.when_larger == WhenLarger::KeepOriginal {
+    if status == Status::BelowFloor
+        || (status == Status::Larger && ctx.opts.when_larger == WhenLarger::KeepOriginal)
+    {
         return result;
     }
     if let Err(err) = write_atomic(dest, &cand.data) {
@@ -738,10 +874,150 @@ mod tests {
             delete_original: false,
             output_layout: Layout::SideBySide,
             when_larger: WhenLarger::ForceOutput,
+            below_floor: BelowFloor::Lossless,
             output_formats: vec![Format::Webp],
             avif_strategy: avif::AvifStrategy::Fixed,
             skip_converted: true,
         }
+    }
+
+    /// 高熵雜訊 PNG：AVIF 品質鎖在 0 到 5 時一定到不了 40 dB。
+    fn floor_case(name: &str, below: BelowFloor, delete: bool) -> (PathBuf, Vec<FileResult>) {
+        let root = tmpdir(name);
+        let mut seed = 7u32;
+        let noise = image::RgbaImage::from_fn(48, 48, |_, _| {
+            seed = seed.wrapping_mul(1_103_515_245).wrapping_add(12_345);
+            let v = (seed >> 16) as u8;
+            image::Rgba([v, v.wrapping_mul(5), v.wrapping_mul(11), 255])
+        });
+        noise.save(root.join("n.png")).unwrap();
+        let mut o = opts(&root, None, Mode::InPlace);
+        o.output_formats = vec![Format::Avif];
+        o.avif_strategy = avif::AvifStrategy::Search {
+            min_quality: 0,
+            max_quality: 5,
+        };
+        o.below_floor = below;
+        o.delete_original = delete;
+        let res = results(&collect(&o, &AtomicBool::new(false)));
+        (root, res)
+    }
+
+    /// 帶雜訊的 JPG：WebP、AVIF 固定參數下，寫出的檔案一定 ≥ 40 dB（不透明圖只算 RGB）。
+    #[test]
+    fn written_jpg_outputs_are_at_least_40_db() {
+        let root = tmpdir("jpg-floor");
+        let mut seed = 7u32;
+        let noise = image::RgbImage::from_fn(64, 64, |x, y| {
+            seed = seed.wrapping_mul(1_103_515_245).wrapping_add(12_345);
+            let v = (seed >> 24) as u8 / 4;
+            image::Rgb([(x * 3) as u8 + v, (y * 3) as u8 + v, 128 + v])
+        });
+        noise.save(root.join("n.jpg")).unwrap();
+        for below in [BelowFloor::Lossless, BelowFloor::KeepOriginal] {
+            let mut o = opts(&root, None, Mode::InPlace);
+            o.skip_converted = false;
+            o.output_formats = vec![Format::Webp, Format::Avif];
+            o.below_floor = below;
+            let res = results(&collect(&o, &AtomicBool::new(false)));
+            assert_eq!(res.len(), 2);
+            for r in res.iter().filter(|r| r.written) {
+                assert_eq!(r.tier, Some(40), "{below:?} {r:?}");
+                assert!(
+                    r.psnr.is_some_and(|p| match p {
+                        Psnr::Inf => true,
+                        Psnr::Db(v) => v >= 40.0,
+                    }),
+                    "{below:?} {r:?}"
+                );
+            }
+        }
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn below_floor_keep_original_writes_nothing() {
+        let (root, res) = floor_case("floor-keep", BelowFloor::KeepOriginal, false);
+        let r = &res[0];
+        assert_eq!(r.status, Status::BelowFloor, "{r:?}");
+        assert!(!r.written && r.output_path.is_none());
+        assert!(
+            r.tier.unwrap() < 40 && r.psnr.is_some(),
+            "報告附上最好的那份分數"
+        );
+        assert!(!root.join("n.avif").exists());
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn below_floor_lossless_outputs_exact_copy() {
+        let (root, res) = floor_case("floor-lossless", BelowFloor::Lossless, false);
+        let r = &res[0];
+        assert!(r.written, "{r:?}");
+        assert_eq!(r.psnr, Some(Psnr::Inf));
+        assert_eq!(r.trial.as_deref(), Some("avif_lossless_s3"));
+        assert!(root.join("n.avif").exists());
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn every_trial_is_recorded_in_order() {
+        // JPG 的 WebP：7 組全部跑完，選中的那組在紀錄裡且數值一致
+        let root = tmpdir("trial-log");
+        image::RgbImage::from_fn(32, 24, |x, y| {
+            image::Rgb([(x * 8) as u8, (y * 10) as u8, 90])
+        })
+        .save(root.join("a.jpg"))
+        .unwrap();
+        let o = opts(&root, None, Mode::InPlace);
+        let res = results(&collect(&o, &AtomicBool::new(false)));
+        let r = &res[0];
+        let names: Vec<_> = r.trials.iter().map(|t| t.name.as_str()).collect();
+        let expected: Vec<_> = webp::script_trials(false)
+            .into_iter()
+            .map(|t| t.name)
+            .collect();
+        assert_eq!(names, expected);
+        let chosen = r
+            .trials
+            .iter()
+            .find(|t| Some(&t.name) == r.trial.as_ref())
+            .unwrap();
+        assert_eq!(
+            (chosen.bytes, chosen.psnr, chosen.tier),
+            (r.out_bytes, r.psnr, r.tier)
+        );
+        assert!(
+            r.trials
+                .iter()
+                .all(|t| t.bytes.is_some() && t.error.is_none())
+        );
+        std::fs::remove_dir_all(root).unwrap();
+
+        // AVIF 品質搜尋都未達標：搜尋的每一步之後接著改用無損的那次
+        let (root, res) = floor_case("trial-log-floor", BelowFloor::Lossless, false);
+        let names: Vec<_> = res[0].trials.iter().map(|t| t.name.as_str()).collect();
+        assert_eq!(names.last(), Some(&"avif_lossless_s3"), "{names:?}");
+        assert!(
+            names.len() >= 2
+                && names[..names.len() - 1]
+                    .iter()
+                    .all(|n| n.starts_with("avif_q"))
+        );
+        assert!(
+            res[0].trials[..names.len() - 1]
+                .iter()
+                .all(|t| t.tier < Some(40))
+        );
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn below_floor_keep_original_blocks_delete() {
+        let (root, res) = floor_case("floor-delete", BelowFloor::KeepOriginal, true);
+        assert!(!res[0].source_deleted);
+        assert!(root.join("n.png").exists(), "沒有輸出就不能刪原圖");
+        std::fs::remove_dir_all(root).unwrap();
     }
 
     fn collect(o: &JobOptions, cancel: &AtomicBool) -> Vec<ProgressEvent> {
@@ -909,17 +1185,23 @@ mod tests {
         }
         let (w, h, _) = avif::decode_rgba(&std::fs::read(dst.join("img/a.avif")).unwrap()).unwrap();
         assert_eq!((w, h), (24, 16));
-        let a = res
-            .iter()
-            .find(|r| r.path == "img/a.png" && r.format == Format::Avif)
-            .unwrap();
-        assert_eq!(a.trial.as_deref(), Some("avif_q80_s3_444"));
-        let b = res
-            .iter()
-            .find(|r| r.path == "img/b.jpg" && r.format == Format::Avif)
-            .unwrap();
+        // 看試轉事件而非最終結果：合成圖到不了 40 dB 時會改用無損
+        let tried = |path: &str| {
+            ev.iter()
+                .filter_map(|e| match e {
+                    ProgressEvent::TrialStarted {
+                        path: p,
+                        format: Format::Avif,
+                        name,
+                        ..
+                    } if p == path => Some(name.clone()),
+                    _ => None,
+                })
+                .next()
+        };
+        assert_eq!(tried("img/a.png").as_deref(), Some("avif_q80_s3_444"));
         assert_eq!(
-            b.trial.as_deref(),
+            tried("img/b.jpg").as_deref(),
             Some("avif_q75_s4_444"),
             "image crate 的 JPG 為 4:4:4"
         );

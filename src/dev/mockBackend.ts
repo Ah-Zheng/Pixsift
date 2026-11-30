@@ -1,6 +1,6 @@
 // 只在「瀏覽器開 vite dev」時載入的假後端，用來不開 Tauri 也能看畫面。正式建置不會引入。
 import { mockIPC, mockWindows } from "@tauri-apps/api/mocks";
-import type { FileResult, OutputFormat, ProgressEvent, ScanEntry, ScanResult } from "../api/tauri";
+import type { FileResult, OutputFormat, ProgressEvent, ScanEntry, ScanResult, TrialRecord } from "../api/tauri";
 
 const KB = 1024;
 const entries: ScanEntry[] = [
@@ -57,12 +57,25 @@ async function fakeJob(formats: OutputFormat[], avifSearch: boolean, send: (e: P
         await sleep(isWebp ? 250 : 400);
       }
       const out = larger ? Math.round(e.size * 1.1) : Math.round(e.size * (isWebp ? 0.45 : 0.32));
+      // 假的試轉明細：採用的那組與結果一致，其他組比它大（畫質較高）或比它小（未達 40 dB）
+      const rec = (name: string, k: number, psnr: number | "inf"): TrialRecord => ({
+        name, bytes: Math.round(out * k), psnr, tier: psnr === "inf" || psnr >= 40 ? 40 : 35, error: null,
+      });
+      const trialList: TrialRecord[] = failed
+        ? [] // 同後端：解碼失敗時沒有試轉
+        : isWebp && e.ext === "png"
+          ? [rec("lossless", 1, "inf")]
+          : isWebp
+            ? [rec("lossy_90", 1, 41.3), rec("lossy_95", 1.6, 44.8), rec("lossy_100", 2.4, 48.2), rec("lossy_85", 0.8, 39.2), rec("lossy_80", 0.66, 38.1), rec("near_95", 3.1, 52.6), rec("near_90", 3.1, 52.6)]
+            : avifSearch
+              ? [rec(`avif_q75_s${s}_${yuv}`, 1.3, 43.0), rec(`avif_q60_s${s}_${yuv}`, 0.8, 38.9), rec(avifName, 1, 41.3)]
+              : [rec(avifName, 1, 41.3)];
       results.push({
         path: e.relPath, format, status: failed ? "failed" : larger ? "larger" : "ok", written: !failed,
         origBytes: e.size, outBytes: failed ? null : out, psnr: failed ? null : isWebp && e.ext === "png" ? "inf" : 41.3,
         tier: failed ? null : 40, trial: failed ? null : isWebp ? (e.ext === "png" ? "lossless" : "lossy_90") : avifName,
         outputPath: failed ? null : `/tmp/${e.outputBase}.${format}`, sourcePath: e.absPath, sourceDeleted: false,
-        error: failed ? "無法解碼：檔案內容不是有效的 JPEG" : null,
+        error: failed ? "無法解碼：檔案內容不是有效的 JPEG" : null, trials: trialList,
       });
     }
     send({ kind: "fileDone", path: e.relPath, results });

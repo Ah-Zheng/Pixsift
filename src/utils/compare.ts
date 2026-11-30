@@ -54,7 +54,7 @@ export const pairId = (p: [CompareSide, CompareSide]) => `${p[0].key}-${p[1].key
 /** 報告某一列的「比對」：失敗的列不顯示（null），看不了的列附上原因 */
 export function rowCompare(r: FileResult, item: CompareItem | undefined): { enabled: boolean; reason: string } | null {
   if (r.status === "failed") return null;
-  if (!r.written) return { enabled: false, reason: "輸出比原圖大，沒有寫出" };
+  if (!r.written) return { enabled: false, reason: r.status === "belowFloor" ? "畫質未達 40 dB，沒有寫出" : "輸出比原圖大，沒有寫出" };
   if (!item || !pairsOf(item).length) return { enabled: false, reason: "原圖已刪除，沒有可以對照的圖" };
   return { enabled: true, reason: "" };
 }

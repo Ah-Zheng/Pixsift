@@ -9,7 +9,7 @@ import { useJobStore } from "../stores/job";
 import { api, type FileResult, type OutputFormat, type Status } from "../api/tauri";
 import { buildTree, flatten, folderIds, leaves, type TreeNode } from "../utils/tree";
 import { buildCompareItems, pairsOf, rowCompare, type CompareItem } from "../utils/compare";
-import { formatDuration, formatName, formatSize, qualityLabel, savedPct, toCsv, trialLabel } from "../utils/format";
+import { formatDuration, formatName, formatSize, qualityLabel, savedPct, toCsv, trialLabel, trialVerdict } from "../utils/format";
 
 const store = useJobStore();
 const run = store.run;
@@ -56,6 +56,7 @@ const filters = computed(() => [
   { value: "all" as Filter, label: `全部 ${results.value.length}` },
   { value: "ok" as Filter, label: `成功 ${count("ok")}` },
   { value: "larger" as Filter, label: `體積變大 ${count("larger")}` },
+  ...(count("belowFloor") ? [{ value: "belowFloor" as Filter, label: `未達 40 dB ${count("belowFloor")}` }] : []),
   { value: "failed" as Filter, label: `失敗 ${count("failed")}` },
 ]);
 const views = [
@@ -87,7 +88,7 @@ function sortBy(key: SortKey) {
 function ariaSort(key: SortKey) {
   return sortKey.value !== key ? "none" : sortDir.value === "asc" ? "ascending" : "descending";
 }
-const STATUS_RANK: Record<Status, number> = { ok: 0, larger: 1, failed: 2 };
+const STATUS_RANK: Record<Status, number> = { ok: 0, larger: 1, belowFloor: 2, failed: 3 };
 const sortValue: Record<SortKey, (r: FileResult) => string | number | null> = {
   path: (r) => r.path,
   format: (r) => formatName(r.format),
@@ -153,7 +154,8 @@ const rows = computed(() => {
     const ls = leaves(node);
     const nFailed = ls.filter((r) => r.status === "failed").length;
     const nLarger = ls.filter((r) => r.status === "larger").length;
-    const parts = [nFailed && `${nFailed} 失敗`, nLarger && `${nLarger} 體積變大`].filter(Boolean);
+    const nBelow = ls.filter((r) => r.status === "belowFloor").length;
+    const parts = [nFailed && `${nFailed} 失敗`, nLarger && `${nLarger} 體積變大`, nBelow && `${nBelow} 未達 40 dB`].filter(Boolean);
     // 輸出、減少、壓縮率只在單一格式時加總；兩種格式時改在備註分別列出壓縮率，避免同一張原圖算兩次
     const per = totals.value.map((t) => {
       const w = ls.filter((r) => r.format === t.format && r.written && r.outBytes !== null);
@@ -172,7 +174,7 @@ const rows = computed(() => {
       out: hasOut ? formatSize(single!.u) : "—", saved: hasOut ? formatSize(single!.o - single!.u) : "—",
       pct: hasOut ? `${single!.p.toFixed(1)}%` : "—", barW: hasOut && single!.p > 0 ? Math.min(100, single!.p) : null, quality: "", trial: "",
       status: null, compare: null, note: parts.length ? parts.join("、") : "全部成功",
-      noteTone: nFailed ? "var(--danger)" : nLarger ? "var(--warn)" : "var(--ok)",
+      noteTone: nFailed ? "var(--danger)" : nLarger || nBelow ? "var(--warn)" : "var(--ok)",
     };
   });
 });
@@ -196,7 +198,25 @@ async function closeCompare() {
   compareTrigger?.focus();
 }
 
-const statusText: Record<Status, string> = { ok: "成功", larger: "體積變大", failed: "失敗" };
+// 展開試轉明細：記在列的 key（路徑＋格式），換篩選、排序後仍保持展開
+const expanded = ref(new Set<string>());
+function toggleTrials(key: string) {
+  const next = new Set(expanded.value);
+  next.has(key) ? next.delete(key) : next.add(key);
+  expanded.value = next;
+}
+function trialRows(r: FileResult) {
+  return r.trials.map((t, i) => ({
+    key: `${i}:${t.name}`,
+    label: trialLabel(t.name),
+    size: t.bytes === null ? "—" : formatSize(t.bytes),
+    ratio: t.bytes === null || !r.origBytes ? "—" : `${((t.bytes / r.origBytes) * 100).toFixed(0)}%`,
+    quality: qualityLabel(t.psnr),
+    ...trialVerdict(t, r),
+  }));
+}
+
+const statusText: Record<Status, string> = { ok: "成功", larger: "體積變大", belowFloor: "未達 40 dB", failed: "失敗" };
 const exportError = ref<string | null>(null);
 
 async function exportCsv() {
@@ -257,6 +277,7 @@ const revealTarget = computed(() => written.value[0]?.outputPath ?? run.outputRo
       <dl class="counts">
         <div><dt>成功</dt><dd>{{ count("ok") }}</dd></div>
         <div><dt>體積變大</dt><dd style="color: var(--warn)">{{ count("larger") }}</dd></div>
+        <div v-if="count('belowFloor')"><dt>未達 40 dB</dt><dd style="color: var(--warn)">{{ count("belowFloor") }}</dd></div>
         <div><dt>失敗</dt><dd style="color: var(--danger)">{{ count("failed") }}</dd></div>
         <div v-if="run.skipped"><dt>已轉過跳過</dt><dd>{{ run.skipped }}</dd></div>
       </dl>
@@ -284,7 +305,8 @@ const revealTarget = computed(() => written.value[0]?.outputPath ?? run.outputRo
             </tr>
           </thead>
           <tbody>
-            <tr v-for="r in rows" :key="r.key" @dblclick="r.result && openCompare(r.result, $event)">
+            <template v-for="r in rows" :key="r.key">
+            <tr @dblclick="r.result && openCompare(r.result, $event)">
               <td>
                 <div class="name" :style="{ paddingLeft: r.indent + 'px' }">
                   <FolderToggle v-if="r.folder" :name="r.name" :open="r.open" :count="r.count" @toggle="toggle(r.id!)" />
@@ -303,7 +325,21 @@ const revealTarget = computed(() => written.value[0]?.outputPath ?? run.outputRo
                 </div>
               </td>
               <td>{{ r.quality }}</td>
-              <td style="color: var(--text-3)">{{ r.trial }}</td>
+              <td style="color: var(--text-3)">
+                <button
+                  v-if="r.result?.trials.length"
+                  type="button"
+                  class="trial-toggle"
+                  :aria-expanded="expanded.has(r.key)"
+                  :aria-controls="'trials-' + r.key"
+                  :title="expanded.has(r.key) ? '收起試轉明細' : '查看每組試轉的體積與畫質'"
+                  @click="toggleTrials(r.key)"
+                  @dblclick.stop
+                >
+                  <svg class="caret" :class="{ open: expanded.has(r.key) }" width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M9 6l6 6-6 6" /></svg>{{ r.trial }}<span class="n">試 {{ r.result.trials.length }} 組</span>
+                </button>
+                <template v-else>{{ r.trial }}</template>
+              </td>
               <td>
                 <span v-if="r.status" class="pill" :class="r.status" :title="r.result?.error ?? undefined">{{ statusText[r.status] }}</span>
                 <span v-if="r.status === 'failed' && r.result?.error" class="err">{{ r.result.error }}</span>
@@ -324,6 +360,19 @@ const revealTarget = computed(() => written.value[0]?.outputPath ?? run.outputRo
                 </template>
               </td>
             </tr>
+            <tr v-if="r.result && expanded.has(r.key)" :id="'trials-' + r.key" class="trial-detail">
+              <td :colspan="columns.length + 1">
+                <div class="trials" :style="{ marginLeft: r.indent + 'px' }" role="table" :aria-label="`${r.name} ${r.fmt} 的試轉明細`">
+                  <div role="row" class="th">
+                    <span role="columnheader">參數</span><span role="columnheader" class="num">體積</span><span role="columnheader" class="num">原圖的</span><span role="columnheader">畫質</span><span role="columnheader">結果</span>
+                  </div>
+                  <div v-for="t in trialRows(r.result)" :key="t.key" role="row" :class="['tr', t.tone]">
+                    <span role="cell">{{ t.label }}</span><span role="cell" class="num">{{ t.size }}</span><span role="cell" class="num">{{ t.ratio }}</span><span role="cell">{{ t.quality }}</span><span role="cell" class="verdict">{{ t.text }}</span>
+                  </div>
+                </div>
+              </td>
+            </tr>
+            </template>
           </tbody>
         </table>
         <p v-if="!shown.length" style="padding: 24px 0; text-align: center; color: var(--text-2)">這個狀態沒有檔案</p>
@@ -373,4 +422,20 @@ const revealTarget = computed(() => written.value[0]?.outputPath ?? run.outputRo
 .cmp-btn { display: inline-flex; align-items: center; gap: 6px; }
 .why { margin-left: 8px; font-size: 12px; color: var(--text-2); }
 .err { margin-left: 8px; color: var(--danger-text); font-size: 12px; }
+.trial-toggle { display: inline-flex; align-items: center; gap: 6px; border: 0; background: none; padding: 0; font: inherit; color: inherit; cursor: pointer; }
+.trial-toggle:hover { color: var(--text); }
+.trial-toggle .n { font-size: 11.5px; color: var(--accent-ink); }
+.caret { flex: none; transition: transform .12s; }
+.caret.open { transform: rotate(90deg); }
+.t tbody tr.trial-detail:hover td, .trial-detail td { background: var(--panel); }
+.trials { display: grid; grid-template-columns: max-content max-content max-content max-content 1fr; column-gap: 24px; padding: 4px 0 6px 24px; font-size: 12px; }
+.trials > div { display: contents; }
+.trials span { padding: 3px 0; }
+.trials .th span { color: var(--text-2); border-bottom: 1px solid var(--line-soft); }
+.trials .num { text-align: right; font-variant-numeric: tabular-nums; }
+.trials .tr.chosen span { color: var(--text); font-weight: 600; }
+.trials .tr.chosen .verdict { color: var(--ok); }
+.trials .tr.warn .verdict { color: var(--warn); }
+.trials .tr.danger .verdict { color: var(--danger-text); white-space: normal; }
+.trials .tr.muted span { color: var(--text-2); }
 </style>

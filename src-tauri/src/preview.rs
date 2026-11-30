@@ -79,6 +79,7 @@ mod tests {
             rgba: vec![120; 4 * 2 * 4],
             has_alpha: true,
             is_gray: false,
+            icc: None,
         };
         let data = webp::encode(&src, WebpParams::LosslessPreset { level: 6 }).unwrap();
         let path = dir.join("a.webp");

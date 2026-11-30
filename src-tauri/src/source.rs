@@ -13,6 +13,15 @@ pub struct SourceImage {
     pub has_alpha: bool,
     /// 原圖是灰階（AVIF 的 auto 色彩取樣會用 400）。
     pub is_gray: bool,
+    /// 原圖的色彩描述檔（PNG iCCP、JPG APP2），輸出時原樣嵌入。
+    /// 沒有嵌入的話，Display P3 等廣色域圖會被當成 sRGB 顯示，顏色變淡；PSNR 只比像素數值，抓不到這個差異。
+    /// 只保留 RGB 描述檔：灰階、CMYK 描述檔解碼後已轉成 RGB 像素，嵌進去反而不對。
+    pub icc: Option<Vec<u8>>,
+}
+
+/// ICC 標頭第 16～19 byte 是資料色彩空間，RGB 描述檔為 `RGB `。
+fn is_rgb_icc(profile: &[u8]) -> bool {
+    profile.len() >= 128 && &profile[16..20] == b"RGB "
 }
 
 /// 會套用 EXIF 方向：輸出不帶 EXIF，不先轉正的話手機直拍的照片會躺著。
@@ -26,6 +35,12 @@ pub fn load(path: &Path) -> Result<SourceImage, String> {
     let orientation = decoder
         .orientation()
         .unwrap_or(image::metadata::Orientation::NoTransforms);
+    // 描述檔讀不到或損壞時當作沒有，不因此判定失敗
+    let icc = decoder
+        .icc_profile()
+        .ok()
+        .flatten()
+        .filter(|p| is_rgb_icc(p));
     let mut img = image::DynamicImage::from_decoder(decoder).map_err(fail)?;
     img.apply_orientation(orientation);
     let has_alpha = img.color().has_alpha();
@@ -38,11 +53,12 @@ pub fn load(path: &Path) -> Result<SourceImage, String> {
         rgba: rgba.into_raw(),
         has_alpha,
         is_gray,
+        icc,
     })
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
 
     /// 在 JPG 的 SOI 後面插入只含 Orientation 的 EXIF（APP1）。
@@ -81,6 +97,40 @@ mod tests {
         let src = load(&path).unwrap();
         assert_eq!((src.width, src.height), (20, 40));
         assert_eq!(src.rgba.len(), 20 * 40 * 4);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    /// 只有標頭像樣的假描述檔（編碼器不驗證內容），`space` 為資料色彩空間。
+    pub(crate) fn fake_icc(space: &[u8; 4]) -> Vec<u8> {
+        let mut icc = vec![0u8; 200];
+        icc[16..20].copy_from_slice(space);
+        icc[36..40].copy_from_slice(b"acsp");
+        icc
+    }
+
+    fn png_with_icc(path: &Path, icc: Vec<u8>) {
+        use image::ImageEncoder;
+        let file = std::fs::File::create(path).unwrap();
+        let mut enc = image::codecs::png::PngEncoder::new(file);
+        enc.set_icc_profile(icc).unwrap();
+        enc.write_image(
+            &[10, 20, 30, 40, 50, 60],
+            2,
+            1,
+            image::ExtendedColorType::Rgb8,
+        )
+        .unwrap();
+    }
+
+    #[test]
+    fn png_icc_profile_is_kept_only_for_rgb() {
+        let dir = std::env::temp_dir().join(format!("cpwebp-src-icc-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("p3.png");
+        png_with_icc(&path, fake_icc(b"RGB "));
+        assert_eq!(load(&path).unwrap().icc, Some(fake_icc(b"RGB ")));
+        png_with_icc(&path, fake_icc(b"GRAY"));
+        assert_eq!(load(&path).unwrap().icc, None, "灰階描述檔不保留");
         std::fs::remove_dir_all(dir).unwrap();
     }
 }

@@ -1,6 +1,6 @@
 import { defineStore } from "pinia";
 import { computed, reactive, ref } from "vue";
-import { api, type FileResult, type JobOptions, type Layout, type Mode, type AvifStrategy, type OutputFormat, type Preflight, type ProgressEvent, type ScanEntry, type ScanResult, type WhenLarger } from "../api/tauri";
+import { api, type FileResult, type JobOptions, type Layout, type Mode, type AvifStrategy, type BelowFloor, type OutputFormat, type Preflight, type ProgressEvent, type ScanEntry, type ScanResult, type WhenLarger } from "../api/tauri";
 
 export type Step = "setup" | "progress" | "report";
 
@@ -53,6 +53,8 @@ export const useJobStore = defineStore("job", () => {
   const deleteOriginal = ref(false);
   const concurrency = ref(4);
   const whenLarger = ref<WhenLarger>("forceOutput");
+  /** 畫質下限 40 dB：預設沒達到就改用無損，仍一定有輸出（腳本是照樣輸出低畫質） */
+  const belowFloor = ref<BelowFloor>("lossless");
   const avifMode = ref<AvifStrategy["kind"]>("fixed");
   /** 品質搜尋的範圍，預設 50 到 95（每 5 一級，每張最多編碼 4 次） */
   const avifMin = ref(50);
@@ -170,6 +172,7 @@ export const useJobStore = defineStore("job", () => {
       deleteOriginal: mode.value === "inPlace" && deleteOriginal.value,
       outputLayout: layout.value,
       whenLarger: whenLarger.value,
+      belowFloor: belowFloor.value,
       outputFormats: formats.value,
       avifStrategy: avifMode.value === "search" ? { kind: "search", minQuality: avifMin.value, maxQuality: avifMax.value } : { kind: "fixed" },
       skipConverted: skipConverted.value,
@@ -231,7 +234,7 @@ export const useJobStore = defineStore("job", () => {
   }
 
   return {
-    step, sources, scan, scanning, scanError, mode, target, webp, avif, layout, deleteOriginal, concurrency, whenLarger,
+    step, sources, scan, scanning, scanError, mode, target, webp, avif, layout, deleteOriginal, concurrency, whenLarger, belowFloor,
     avifMode, avifMin, avifMax, avifRangeError, skipConverted,
     formats, isConverted, convertedCount, noFormat, formatLabel, startBlocker, run, preflight,
     setSources, clearSources, removeFile, requestStart, closePreflight, start, cancel, restart,

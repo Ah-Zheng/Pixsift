@@ -155,7 +155,7 @@ h1, h2, p, dl, dd { margin: 0; }
 .chip { padding: 3px 8px; border-radius: 6px; background: var(--line-soft); }
 .pill { padding: 1px 8px; border-radius: 999px; font-size: 12px; white-space: nowrap; }
 .pill.ok { background: var(--ok-bg); color: var(--ok); }
-.pill.larger { background: var(--warn-chip-bg); color: var(--warn-chip); }
+.pill.larger, .pill.belowFloor { background: var(--warn-chip-bg); color: var(--warn-chip); }
 .pill.failed { background: var(--danger-chip-bg); color: var(--danger-text); }
 .pill.fmt { background: var(--accent-soft); color: var(--accent-ink); font-weight: 600; }
 

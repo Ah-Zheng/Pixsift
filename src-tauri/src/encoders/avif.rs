@@ -1,7 +1,7 @@
 //! AVIF 編碼：libavif（aom 編碼與解碼），參數對應 `convert_to_webp.sh` 的 avifenc 指令。
 //!
 //! 沿用 avifenc 的預設：透明通道品質跟色彩品質相同、自動切 tile、BT.601 矩陣、full range、8-bit。
-//! 不複製 ICC／EXIF／XMP（WebP 也沒有複製），體積會比 avifenc 小一點。
+//! 原圖的 ICC 描述檔會嵌入（同 avifenc），EXIF／XMP 不複製。
 
 use std::ffi::CStr;
 
@@ -220,6 +220,32 @@ pub fn encode(
     yuv: Yuv,
     threads: usize,
 ) -> Result<Vec<u8>, String> {
+    encode_with(src, params, yuv, false, threads)
+}
+
+/// 數學無損的 AVIF（同 avifenc `--lossless`）：4:4:4、identity 矩陣、品質 100。
+/// 供「未達畫質下限時改用無損」使用；`speed` 沿用原本的設定。
+pub fn encode_lossless(src: &SourceImage, speed: i32, threads: usize) -> Result<Vec<u8>, String> {
+    let params = AvifParams {
+        quality: sys::AVIF_QUALITY_LOSSLESS as i32,
+        speed,
+        yuv: Yuv::Yuv444,
+    };
+    encode_with(src, params, Yuv::Yuv444, true, threads)
+}
+
+/// 無損版的報告名稱，例如 `avif_lossless_s3`。
+pub fn lossless_name(speed: i32) -> String {
+    format!("avif_lossless_s{speed}")
+}
+
+fn encode_with(
+    src: &SourceImage,
+    params: AvifParams,
+    yuv: Yuv,
+    lossless: bool,
+    threads: usize,
+) -> Result<Vec<u8>, String> {
     if !(0..=100).contains(&params.quality) {
         return Err(format!("AVIF 品質需在 0 到 100：{}", params.quality));
     }
@@ -244,8 +270,20 @@ pub fn encode(
         }
         let img = &mut *image.0;
         img.yuvRange = sys::AVIF_RANGE_FULL;
-        img.matrixCoefficients = sys::AVIF_MATRIX_COEFFICIENTS_BT601 as _;
-        // 與 avifenc 讀未標色彩空間的 PNG／JPG 時相同：primaries、transfer 不指定
+        // 無損要用 identity（直接存 RGB），BT.601 轉 YUV 會有捨入誤差
+        img.matrixCoefficients = if lossless {
+            sys::AVIF_MATRIX_COEFFICIENTS_IDENTITY as _
+        } else {
+            sys::AVIF_MATRIX_COEFFICIENTS_BT601 as _
+        };
+        // 與 avifenc 相同：primaries、transfer 不指定；有 ICC 時由描述檔決定色彩空間。
+        // 灰階 400 只有亮度平面，配 RGB 描述檔不合規格，不嵌入。
+        if let Some(icc) = src.icc.as_deref().filter(|_| yuv != Yuv::Yuv400) {
+            check(
+                sys::avifImageSetProfileICC(image.0, icc.as_ptr(), icc.len()),
+                "嵌入色彩描述檔",
+            )?;
+        }
 
         let mut rgb = sys::avifRGBImage::default();
         sys::avifRGBImageSetDefaults(&mut rgb, image.0);
@@ -328,6 +366,7 @@ mod tests {
             rgba,
             has_alpha: with_alpha,
             is_gray: false,
+            icc: None,
         }
     }
 
@@ -348,6 +387,58 @@ mod tests {
             let (_, psnr) = roundtrip(&src, script_params(false), Yuv::Yuv420);
             assert!(tier(psnr) >= 30, "jpg alpha={alpha} psnr={psnr}");
         }
+    }
+
+    /// 解碼後讀出嵌入的 ICC。
+    fn read_icc(data: &[u8]) -> Vec<u8> {
+        unsafe {
+            let decoder = Guard(sys::avifDecoderCreate(), sys::avifDecoderDestroy);
+            let image = Guard(sys::avifImageCreateEmpty(), sys::avifImageDestroy);
+            check(
+                sys::avifDecoderReadMemory(decoder.0, image.0, data.as_ptr(), data.len()),
+                "解碼",
+            )
+            .unwrap();
+            let icc = (*image.0).icc;
+            if icc.size == 0 {
+                Vec::new()
+            } else {
+                std::slice::from_raw_parts(icc.data, icc.size).to_vec()
+            }
+        }
+    }
+
+    #[test]
+    fn icc_profile_is_embedded_except_gray() {
+        let icc = crate::source::tests::fake_icc(b"RGB ");
+        let src = SourceImage {
+            icc: Some(icc.clone()),
+            ..gradient(true)
+        };
+        let params = script_params(true);
+        assert_eq!(
+            read_icc(&encode(&src, params, Yuv::Yuv444, 1).unwrap()),
+            icc
+        );
+        assert_eq!(read_icc(&encode_lossless(&src, 6, 1).unwrap()), icc);
+        assert!(read_icc(&encode(&src, params, Yuv::Yuv400, 1).unwrap()).is_empty());
+        assert!(read_icc(&encode(&gradient(true), params, Yuv::Yuv444, 1).unwrap()).is_empty());
+    }
+
+    #[test]
+    fn lossless_is_pixel_exact() {
+        for alpha in [false, true] {
+            let src = gradient(alpha);
+            let data = encode_lossless(&src, 6, 1).expect("編碼應成功");
+            let (w, h, px) = decode_rgba(&data).expect("解碼應成功");
+            assert_eq!((w, h), (src.width, src.height));
+            assert_eq!(
+                psnr_rgba(&src.rgba, &px).unwrap(),
+                Psnr::Inf,
+                "alpha={alpha}"
+            );
+        }
+        assert_eq!(lossless_name(3), "avif_lossless_s3");
     }
 
     #[test]

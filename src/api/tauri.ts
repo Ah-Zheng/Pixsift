@@ -5,6 +5,8 @@ import { Channel, invoke } from "@tauri-apps/api/core";
 export type Mode = "copy" | "inPlace";
 export type Layout = "sideBySide" | "perFormatFolder";
 export type WhenLarger = "forceOutput" | "keepOriginal";
+/** 沒有結果達到 40 dB 時：keepOriginal 不輸出、lossless 改用無損。下限一律生效，寫出的檔案一定 ≥ 40 dB */
+export type BelowFloor = "keepOriginal" | "lossless";
 export type OutputFormat = "webp" | "avif";
 /** AVIF 參數策略（src-tauri/src/encoders/avif.rs 的 AvifStrategy） */
 export type AvifStrategy = { kind: "fixed" } | { kind: "search"; minQuality: number; maxQuality: number };
@@ -41,6 +43,7 @@ export interface JobOptions {
   deleteOriginal: boolean;
   outputLayout: Layout;
   whenLarger: WhenLarger;
+  belowFloor: BelowFloor;
   outputFormats: OutputFormat[];
   avifStrategy: AvifStrategy;
   /** 已轉過的格式不再轉 */
@@ -66,7 +69,16 @@ export interface Preflight {
 }
 
 export type Psnr = number | "inf";
-export type Status = "ok" | "larger" | "failed";
+export type Status = "ok" | "larger" | "belowFloor" | "failed";
+
+/** 一次試轉的結果摘要（src-tauri/src/job.rs 的 TrialRecord）；失敗時只有 error */
+export interface TrialRecord {
+  name: string;
+  bytes: number | null;
+  psnr: Psnr | null;
+  tier: number | null;
+  error: string | null;
+}
 
 export interface FileResult {
   path: string;
@@ -84,6 +96,8 @@ export interface FileResult {
   /** 原地模式勾了刪除原圖且已刪掉 */
   sourceDeleted: boolean;
   error: string | null;
+  /** 這個格式跑過的每組試轉，依執行順序（含未達標改用無損的那次） */
+  trials: TrialRecord[];
 }
 
 export type ProgressEvent =
