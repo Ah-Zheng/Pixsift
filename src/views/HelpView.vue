@@ -2,6 +2,7 @@
 import { onBeforeUnmount, onMounted, ref } from "vue";
 
 const emit = defineEmits<{ close: [] }>();
+const appVersion = __APP_VERSION__;
 
 interface Section {
   id: string;
@@ -76,6 +77,7 @@ const shortcuts = [
         返回
       </button>
       <h1 class="help-title">Pixsift 操作說明</h1>
+      <span class="help-ver">v{{ appVersion }}</span>
       <span class="help-sub">PNG / JPG 批次轉 WebP、AVIF 壓縮工具指南</span>
       <span class="help-esc"><kbd>Esc</kbd> 返回</span>
     </div>
@@ -339,6 +341,7 @@ const shortcuts = [
 <style scoped>
 .help { background: var(--surface); }
 .help-title { font-size: 14px; font-weight: 600; }
+.help-ver { padding: 1px 6px; border-radius: 999px; background: var(--track); color: var(--text-2); font: 500 11px/16px ui-monospace, "SF Mono", Menlo, monospace; font-variant-numeric: tabular-nums; }
 .help-sub { font-size: 12px; color: var(--text-2); }
 .help-esc { margin-left: auto; display: inline-flex; align-items: center; gap: 6px; font-size: 12px; color: var(--text-2); }
 

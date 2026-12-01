@@ -5,6 +5,7 @@ import { useTheme } from "../utils/theme";
 defineProps<{ step: Step; helpOpen: boolean }>();
 const emit = defineEmits<{ toggleHelp: [] }>();
 const { isDark, toggle } = useTheme();
+const appVersion = __APP_VERSION__;
 const steps: { id: Step; label: string }[] = [
   { id: "setup", label: "1 設定" },
   { id: "progress", label: "2 轉檔中" },
@@ -15,7 +16,12 @@ const steps: { id: Step; label: string }[] = [
 <template>
   <!-- 整合式標題列：左側留給 macOS 紅綠燈，空白處可拖曳視窗 -->
   <header class="header" data-tauri-drag-region>
-    <div class="spacer" data-tauri-drag-region></div>
+    <div class="spacer start" data-tauri-drag-region>
+      <span class="brand" data-tauri-drag-region>
+        <span class="brand-name" data-tauri-drag-region>Pixsift</span>
+        <span class="version" :title="`Pixsift v${appVersion}`" data-tauri-drag-region>v{{ appVersion }}</span>
+      </span>
+    </div>
     <ol aria-label="步驟" class="steps" data-tauri-drag-region>
       <li v-for="s in steps" :key="s.id" :aria-current="s.id === step ? 'step' : undefined" :class="{ current: s.id === step }" data-tauri-drag-region>
         {{ s.label }}
@@ -44,7 +50,11 @@ const steps: { id: Step; label: string }[] = [
 <style scoped>
 .header { flex: none; display: flex; align-items: center; gap: 16px; min-height: 48px; padding: 0 16px; background: linear-gradient(var(--tb-a), var(--tb-b)); border-bottom: 1px solid var(--tb-line); }
 .spacer { flex: 1 1 0; min-height: 48px; display: flex; align-items: center; }
+.spacer.start { padding-left: 68px; }
 .spacer.end { justify-content: flex-end; gap: 4px; }
+.brand { display: inline-flex; align-items: center; gap: 6px; user-select: none; }
+.brand-name { font-size: 12.5px; font-weight: 600; color: var(--text-3); letter-spacing: .01em; }
+.version { padding: 1px 6px; border-radius: 999px; background: var(--track); color: var(--text-2); font: 500 11px/16px ui-monospace, "SF Mono", Menlo, monospace; font-variant-numeric: tabular-nums; }
 .steps { list-style: none; margin: 0; padding: 2px; display: flex; gap: 2px; background: var(--track-step); border-radius: 8px; font-size: 12px; }
 .steps li { padding: 4px 18px; color: var(--text-3); border-radius: 6px; }
 .steps li.current { background: var(--seg-on); color: var(--text); font-weight: 600; box-shadow: 0 1px 2px rgba(0,0,0,.15); }
