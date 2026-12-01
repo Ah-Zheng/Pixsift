@@ -117,7 +117,7 @@ const avifDesc = computed(() =>
     : "固定參數：PNG q80 s3 4:4:4、JPG q75 s4（編碼較慢）",
 );
 
-const trialOrder = "PNG：無損 → 有損 q50–100 二分搜尋 → 近無損 0–80 二分搜尋\nJPG：有損 q50–100 二分搜尋（未達 40 dB 或比原圖大時，再試近無損 0–80 二分搜尋）";
+const trialOrder = "PNG：無損 → 有損 q50–100 二分搜尋 → 近無損 0–80 二分搜尋\nJPG：有損 q50–100 二分搜尋（比原圖大或開啟 40 dB 下限未達標時，再試近無損 0–80 二分搜尋）";
 </script>
 
 <template>
@@ -262,7 +262,8 @@ const trialOrder = "PNG：無損 → 有損 q50–100 二分搜尋 → 近無損
               </label>
               <label class="field-label col">畫質未達 40 dB 時
                 <select v-model="belowFloor" class="input" style="padding: 0 6px">
-                  <option value="lossless">改用無損（一定達標，體積可能變大）</option>
+                  <option value="allow">照樣輸出（取畫質最高的一組）</option>
+                  <option value="lossless">改用無損（一定 ≥ 40 dB，體積可能變大）</option>
                   <option value="keepOriginal">保留原圖，不輸出</option>
                 </select>
               </label>

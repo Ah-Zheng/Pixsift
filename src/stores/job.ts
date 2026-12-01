@@ -53,8 +53,8 @@ export const useJobStore = defineStore("job", () => {
   const deleteOriginal = ref(false);
   const concurrency = ref(4);
   const whenLarger = ref<WhenLarger>("forceOutput");
-  /** 畫質下限 40 dB：預設沒達到就改用無損，仍一定有輸出（腳本是照樣輸出低畫質） */
-  const belowFloor = ref<BelowFloor>("lossless");
+  /** 畫質未達 40 dB 時：預設照樣輸出最佳結果（不強制 ≥ 40 dB），也可改選改用無損或保留原圖 */
+  const belowFloor = ref<BelowFloor>("allow");
   const avifMode = ref<AvifStrategy["kind"]>("fixed");
   /** 品質搜尋的範圍，預設 50 到 95（整數品質二分，每張最多編碼 6 次） */
   const avifMin = ref(50);

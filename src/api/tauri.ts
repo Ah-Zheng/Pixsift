@@ -5,8 +5,8 @@ import { Channel, invoke } from "@tauri-apps/api/core";
 export type Mode = "copy" | "inPlace";
 export type Layout = "sideBySide" | "perFormatFolder";
 export type WhenLarger = "forceOutput" | "keepOriginal";
-/** 沒有結果達到 40 dB 時：keepOriginal 不輸出、lossless 改用無損。下限一律生效，寫出的檔案一定 ≥ 40 dB */
-export type BelowFloor = "keepOriginal" | "lossless";
+/** 沒有結果達到 40 dB 時：allow 照樣輸出最佳結果（不設下限）、lossless 改用無損、keepOriginal 不輸出 */
+export type BelowFloor = "allow" | "keepOriginal" | "lossless";
 export type OutputFormat = "webp" | "avif";
 /** WebP 無損的壓縮力度（src-tauri/src/encoders/webp.rs 的 LosslessEffort）：balanced 為 -z 6、smallest 為 -z 9 */
 export type LosslessEffort = "balanced" | "smallest";

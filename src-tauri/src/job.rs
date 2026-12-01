@@ -60,15 +60,17 @@ pub enum WhenLarger {
     KeepOriginal,
 }
 
-/// 畫質下限（PSNR ≥ 40 dB，即 Tier 40）一律生效；沒有任何結果達到時怎麼辦。
-/// 不提供 cpwebp.sh 那種「照樣輸出低於 40 dB」的選項：寫出的檔案一定 ≥ 40 dB。
+/// 畫質下限（PSNR ≥ 40 dB，即 Tier 40）未達到時的處理方式。
+/// 預設 `Allow` 不強制 40 dB，選 `KeepOriginal` 或 `Lossless` 時才啟用 40 dB 下限。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub enum BelowFloor {
+    /// 不設 40 dB 下限，照樣依 Tier 與體積規則輸出最佳結果（同 cpwebp.sh）。
+    #[default]
+    Allow,
     /// 不輸出這個格式，保留原圖。
     KeepOriginal,
     /// 改用數學無損編碼，畫質一定達標，但體積可能比原圖大。
-    #[default]
     Lossless,
 }
 
@@ -83,7 +85,7 @@ pub struct JobOptions {
     pub delete_original: bool,
     pub output_layout: Layout,
     pub when_larger: WhenLarger,
-    /// 畫質下限（40 dB）沒達到時的處理；未傳時改用無損。
+    /// 畫質下限（40 dB）沒達到時的處理；未傳時不設下限（照樣輸出）。
     #[serde(default)]
     pub below_floor: BelowFloor,
     /// 要輸出的格式，至少一種；同一張圖依 WebP、AVIF 的順序處理，原圖只解碼一次。
@@ -650,7 +652,7 @@ fn select_format(
     format: Format,
 ) -> Option<(Selection, Vec<TrialRecord>)> {
     let is_png = e.ext == "png";
-    let floor = true; // 畫質下限一律生效，見 BelowFloor
+    let floor = ctx.opts.below_floor != BelowFloor::Allow;
     let log = RefCell::new(Vec::new());
     let track = |name: &str, r: Result<Candidate, String>| {
         log.borrow_mut().push(TrialRecord::of(name, &r));
@@ -894,7 +896,7 @@ mod tests {
             delete_original: false,
             output_layout: Layout::SideBySide,
             when_larger: WhenLarger::ForceOutput,
-            below_floor: BelowFloor::Lossless,
+            below_floor: BelowFloor::default(),
             output_formats: vec![Format::Webp],
             avif_strategy: avif::AvifStrategy::Fixed,
             webp_lossless: webp::LosslessEffort::Balanced,
@@ -982,6 +984,21 @@ mod tests {
     }
 
     #[test]
+    fn below_floor_allow_outputs_best_below_40_db() {
+        let (root, res) = floor_case("floor-allow", BelowFloor::Allow, false);
+        let r = &res[0];
+        assert!(r.written, "{r:?}");
+        assert_ne!(r.status, Status::BelowFloor);
+        assert!(r.tier.unwrap() < 40, "不設下限時應直接輸出未達 40 dB 的最佳結果：{r:?}");
+        assert!(
+            r.trial.as_deref().is_some_and(|t| t.starts_with("avif_q")),
+            "不應改用無損：{r:?}"
+        );
+        assert!(root.join("n.avif").exists());
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
     fn png_lossless_follows_effort_setting() {
         for (effort, name) in [
             (webp::LosslessEffort::Balanced, "lossless_z6"),
@@ -1020,7 +1037,9 @@ mod tests {
             .unwrap();
         std::fs::write(root.join("a.jpg"), &buf).unwrap();
 
-        let ev = collect(&opts(&root, None, Mode::InPlace), &AtomicBool::new(false));
+        let mut o = opts(&root, None, Mode::InPlace);
+        o.below_floor = BelowFloor::Lossless;
+        let ev = collect(&o, &AtomicBool::new(false));
         let r = &results(&ev)[0];
         let names: Vec<_> = r.trials.iter().map(|t| t.name.as_str()).collect();
         let lossy: Vec<_> = r.trials.iter().filter(|t| t.name.starts_with("lossy_")).collect();

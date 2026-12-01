@@ -49,9 +49,11 @@ export function trialVerdict(t: TrialRecord, r: FileResult): { text: string; ton
     if (r.status === "larger") return { text: r.written ? "採用（全部比原圖大，取最小的）" : "最小的一組，但比原圖大，沒有寫出", tone: "chosen" };
     return { text: "採用", tone: "chosen" };
   }
-  if ((t.tier ?? 0) < 40) return { text: "未達 40 dB", tone: "warn" };
+  const tier = t.tier ?? 0;
+  const chosenTier = r.status === "belowFloor" ? 40 : (r.tier ?? 40);
+  if (tier < chosenTier) return chosenTier >= 40 ? { text: "未達 40 dB", tone: "warn" } : { text: "畫質較低", tone: "muted" };
   if (t.bytes !== null && t.bytes >= r.origBytes) return { text: "比原圖大", tone: "muted" };
-  return { text: "達標，但比採用的大", tone: "muted" };
+  return { text: chosenTier >= 40 ? "達標，但比採用的大" : "同級，但比採用的大", tone: "muted" };
 }
 
 export function qualityLabel(psnr: Psnr | null): string {
